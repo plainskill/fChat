@@ -1,0 +1,23 @@
+import * as esbuild from 'esbuild'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+
+const isDev = process.argv.includes('--dev')
+
+const result = await esbuild.build({
+  entryPoints: ['src/app.js'],
+  bundle: true,
+  format: 'esm',
+  target: 'es2020',
+  external: ['trystero/torrent', 'marked', 'dompurify'],
+  write: false,
+  minify: !isDev,
+  sourcemap: isDev ? 'inline' : false,
+})
+
+const js = new TextDecoder().decode(result.outputFiles[0].contents)
+const template = readFileSync('template.html', 'utf8')
+const html = template.replace('{{BUNDLE}}', js)
+
+mkdirSync('dist', { recursive: true })
+writeFileSync('dist/index.html', html)
+console.log(`Built dist/index.html (${(html.length / 1024).toFixed(1)}KB)`)

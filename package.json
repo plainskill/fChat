@@ -1,0 +1,13 @@
+{
+  "name": "fchat",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Decentralized chat with democratic governance",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --dev"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

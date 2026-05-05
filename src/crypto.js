@@ -1,0 +1,193 @@
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+function base64urlEncode(buf) {
+  return btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function base64urlDecode(str) {
+  const s = str.replace(/-/g, '+').replace(/_/g, '/')
+  const pad = s.length % 4 ? '='.repeat(4 - s.length % 4) : ''
+  const binary = atob(s + pad)
+  const buf = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) buf[i] = binary.charCodeAt(i)
+  return buf
+}
+
+const P = BigInt('0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF')
+const A = P - 3n
+const N = BigInt('0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551')
+const B = BigInt('0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B')
+const GX = BigInt('0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296')
+const GY = BigInt('0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5')
+
+function mod(a, m = P) { return ((a % m) + m) % m }
+
+function modInv(a, m) {
+  a = mod(a, m)
+  let b = m, x0 = 0n, x1 = 1n
+  while (a > 0n) {
+    const q = b / a
+    ;[b, a] = [a, b - q * a]
+    ;[x0, x1] = [x1, x0 - q * x1]
+  }
+  return mod(x0, m)
+}
+
+function pointAdd(px, py, qx, qy) {
+  if (px === 0n && py === 0n) return [qx, qy]
+  if (qx === 0n && qy === 0n) return [px, py]
+  if (px === qx) {
+    if (mod(py + qy) === 0n) return [0n, 0n]
+    if (py === qy) return pointDouble(px, py)
+  }
+  const lam = mod((py - qy) * modInv(px - qx, P))
+  const rx = mod(lam * lam - px - qx)
+  const ry = mod(lam * (px - rx) - py)
+  return [rx, ry]
+}
+
+function pointDouble(px, py) {
+  if (px === 0n && py === 0n) return [0n, 0n]
+  const lam = mod((3n * px * px + A) * modInv(2n * py, P))
+  const rx = mod(lam * lam - 2n * px)
+  const ry = mod(lam * (px - rx) - py)
+  return [rx, ry]
+}
+
+function scalarMult(d, px, py) {
+  let rx = 0n, ry = 0n
+  while (d > 0n) {
+    if (d & 1n) [rx, ry] = pointAdd(rx, ry, px, py)
+    ;[px, py] = pointDouble(px, py)
+    d >>= 1n
+  }
+  return [rx, ry]
+}
+
+function bigIntTo32Bytes(n) {
+  const hex = mod(n).toString(16).padStart(64, '0')
+  const buf = new Uint8Array(32)
+  for (let i = 0; i < 32; i++) buf[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return buf
+}
+
+function bytesToBigInt(buf) {
+  return BigInt('0x' + Array.from(buf).map(b => b.toString(16).padStart(2, '0')).join(''))
+}
+
+function ensureValidScalar(dBytes) {
+  let d = bytesToBigInt(dBytes)
+  if (d === 0n || d >= N) d = (d % (N - 1n)) + 1n
+  return bigIntTo32Bytes(d)
+}
+
+export async function generateKeyPair() {
+  return crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']
+  )
+}
+
+export async function importFromMnemonic(mnemonic) {
+  const { mnemonicToSeed } = await import('./bip39.js')
+  const seed = await mnemonicToSeed(mnemonic)
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw', seed, { name: 'PBKDF2' }, false, ['deriveBits']
+  )
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: encoder.encode('fchat-identity'), iterations: 1000, hash: 'SHA-256' },
+    keyMaterial, 256
+  )
+  const d = ensureValidScalar(new Uint8Array(bits))
+  const [qx, qy] = scalarMult(bytesToBigInt(d), GX, GY)
+
+  const jwk = {
+    kty: 'EC',
+    crv: 'P-256',
+    d: base64urlEncode(d),
+    x: base64urlEncode(bigIntTo32Bytes(qx)),
+    y: base64urlEncode(bigIntTo32Bytes(qy))
+  }
+
+  const privateKey = await crypto.subtle.importKey(
+    'jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']
+  )
+  const publicKey = await crypto.subtle.importKey(
+    'jwk', { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y },
+    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']
+  )
+  return { privateKey, publicKey }
+}
+
+export async function importFromJWK(jwk) {
+  const clean = { kty: jwk.kty, crv: jwk.crv || 'P-256', d: jwk.d, ext: true }
+  if (jwk.x) clean.x = jwk.x
+  if (jwk.y) clean.y = jwk.y
+  const algo = { name: 'ECDSA', namedCurve: clean.crv }
+  const privateKey = await crypto.subtle.importKey('jwk', clean, algo, true, ['sign'])
+  const exported = await crypto.subtle.exportKey('jwk', privateKey)
+  const publicKey = await crypto.subtle.importKey(
+    'jwk', { kty: 'EC', crv: clean.crv, x: exported.x, y: exported.y, ext: true },
+    algo, true, ['verify']
+  )
+  return { privateKey, publicKey }
+}
+
+export async function exportKeyJWK(key) {
+  return crypto.subtle.exportKey('jwk', key)
+}
+
+export function getPubKeyHex(jwk) {
+  const x = base64urlDecode(jwk.x)
+  const y = base64urlDecode(jwk.y)
+  return [...x, ...y].reduce((s, b) => s + b.toString(16).padStart(2, '0'), '')
+}
+
+export async function sign(privateKey, data) {
+  const buf = typeof data === 'string' ? encoder.encode(data) : data
+  const sig = await crypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' }, privateKey, buf
+  )
+  return new Uint8Array(sig)
+}
+
+export async function verify(publicKey, signature, data) {
+  const buf = typeof data === 'string' ? encoder.encode(data) : data
+  const sig = typeof signature === 'string' ? base64urlDecode(signature) : signature
+  try {
+    return crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' }, publicKey, sig, buf
+    )
+  } catch {
+    return false
+  }
+}
+
+export function signatureToBase64(sig) {
+  return base64urlEncode(sig)
+}
+
+export async function encryptAES(key, plaintext) {
+  const iv = new Uint8Array(12)
+  crypto.getRandomValues(iv)
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv }, key, encoder.encode(plaintext)
+  )
+  return { ct: new Uint8Array(ct), iv }
+}
+
+export async function decryptAES(key, ct, iv) {
+  const pt = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv }, key, ct
+  )
+  return decoder.decode(pt)
+}
+
+export async function importAESKey(rawKey) {
+  return crypto.subtle.importKey('raw', rawKey, 'AES-GCM', true, ['encrypt', 'decrypt'])
+}
+
+export async function generateAESKey() {
+  return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
+}
