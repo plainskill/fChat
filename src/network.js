@@ -7,7 +7,7 @@ const APP_ID = 'fchat-v0.1'
 
 // Multiple signaling strategies for reliability
 const SIGNALING_CONFIG = {
-  // WebTorrent trackers (decentralized, but unreliable)
+  // WebTorrent trackers (decentralized)
   torrent: [
     'wss://tracker.openwebtorrent.com',
     'wss://tracker.btorrent.xyz',
@@ -16,11 +16,11 @@ const SIGNALING_CONFIG = {
     'wss://tracker.sloppyta.co',
     'wss://tracker.novage.com.ua'
   ],
-  // MQTT brokers (more reliable, centralized)
-  mqtt: [
-    'wss://mqtt.citadel.tech:8883/mqtt',
-    'wss://broker.hivemq.com:8884/mqtt',
-    'wss://test.mosquitto.org:8884/mqtt'
+  // Nostr relays (more reliable, decentralized)
+  nostr: [
+    'wss://relay.damus.io',
+    'wss://nos.lol',
+    'wss://relay.nostr.band'
   ]
 }
 let trysteroRoom = null
@@ -31,32 +31,32 @@ let onPeerLeaveCb = null
 export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave) {
   selfId = crypto.randomUUID()
   
-  // Try to join with both torrent and MQTT for redundancy
-  let torrentRoom = null, mqttRoom = null, primarySend = null
+  // Try both torrent and nostr for maximum reliability
+  let torrentRoom = null, nostrRoom = null, primarySend = null
   
-  // Start with MQTT (more reliable)
+  // Start with nostr (more reliable than torrent trackers)
   try {
-    const trysteroMqtt = await import('trystero/mqtt')
-    mqttRoom = trysteroMqtt.joinRoom(
-      { appId: APP_ID, relayUrls: SIGNALING_CONFIG.mqtt },
+    const trysteroNostr = await import('trystero/nostr')
+    nostrRoom = trysteroNostr.joinRoom(
+      { appId: APP_ID, relayUrls: SIGNALING_CONFIG.nostr },
       topic
     )
-    const [send, onMessage] = mqttRoom.makeAction('msg')
+    const [send, onMessage] = nostrRoom.makeAction('msg')
     primarySend = send
     onMessage(onPeerMessage)
     
-    mqttRoom.onPeerJoin(peerId => {
+    nostrRoom.onPeerJoin(peerId => {
       if (!connectedPeers.has(peerId)) {
-        connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'mqtt' })
+        connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'nostr' })
         if (onPeerJoinCb) onPeerJoinCb(peerId)
       }
     })
-    mqttRoom.onPeerLeave(peerId => {
+    nostrRoom.onPeerLeave(peerId => {
       connectedPeers.delete(peerId)
       if (onPeerLeaveCb) onPeerLeaveCb(peerId)
     })
   } catch (e) {
-    console.warn('MQTT signaling unavailable:', e.message)
+    console.warn('Nostr signaling unavailable:', e.message)
   }
   
   // Also try torrent (decentralized)
@@ -67,7 +67,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
       topic
     )
     
-    // If no MQTT, use torrent for messaging
+    // If no nostr, use torrent for messaging
     if (!primarySend) {
       const [send, onMessage] = torrentRoom.makeAction('msg')
       primarySend = send
@@ -103,7 +103,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   }
   
   sendFn = primarySend
-  trysteroRoom = mqttRoom || torrentRoom
+  trysteroRoom = nostrRoom || torrentRoom
   currentRoom = code
   
   return trysteroRoom
