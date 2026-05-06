@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -15,14 +16,29 @@ import (
 
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
+	dbPath := flag.String("db", "relay.db", "SQLite database path")
+	usageKey := flag.String("usage-key", "", "usage key for authentication (empty = no key required)")
 	maxMsgAge := flag.Duration("max-msg-age", 168*time.Hour, "max message age before eviction")
-	maxRoomMsgs := flag.Int("max-room-msgs", 10000, "max messages per room ring buffer")
+	msgRate := flag.Float64("msg-rate", 1.0, "messages per second per client")
+	msgBurst := flag.Int("msg-burst", 10, "message burst per client")
+	origins := flag.String("allowed-origins", "", "comma-separated allowed origins (empty = allow all)")
 	flag.Parse()
 
-	hub := relay.NewHub(*maxMsgAge, *maxRoomMsgs)
+	storage, err := relay.NewStorage(*dbPath)
+	if err != nil {
+		log.Fatalf("failed to open database: %v", err)
+	}
+	defer storage.Close()
+
+	var allowedOrigins []string
+	if *origins != "" {
+		allowedOrigins = strings.Split(*origins, ",")
+	}
+
+	hub := relay.NewHub(*usageKey, storage, *maxMsgAge, *msgRate, *msgBurst)
 	go hub.Run()
 
-	handler := relay.NewWebSocketHandler(hub)
+	handler := relay.NewWebSocketHandler(hub, allowedOrigins)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +54,11 @@ func main() {
 
 	go func() {
 		log.Printf("fChat relay listening on %s", *addr)
+		if *usageKey != "" {
+			log.Printf("usage key required")
+		} else {
+			log.Printf("no usage key configured — open access")
+		}
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}

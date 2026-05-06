@@ -5,9 +5,13 @@ export let selfId = null
 
 const APP_ID = 'fchat-v0.1'
 const TRACKERS = [
-  'wss://tracker.btorrent.xyz',
   'wss://tracker.openwebtorrent.com',
-  'wss://tracker.webtorrent.dev'
+  'wss://tracker.btorrent.xyz',
+  'wss://tracker.webtorrent.dev',
+  'wss://tracker.fastcast.nz',
+  'wss://tracker.sloppyta.co',
+  'wss://tracker.novage.com.ua',
+  'wss://tracker.openzarium.de'
 ]
 let trysteroRoom = null
 let sendFn = null
@@ -71,18 +75,57 @@ export function getPeerIds() {
   return [...connectedPeers.keys()]
 }
 
-export async function connectRelay(url, roomCode, onMessage) {
+export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usageKey) {
   return new Promise((resolve, reject) => {
     try {
       const ws = new WebSocket(url)
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ type: 'subscribe', roomId: roomCode }))
-        relayWs = ws
-        resolve(ws)
-      }
+      let authenticated = false
+
       ws.onmessage = (e) => {
-        try { onMessage(JSON.parse(e.data)) } catch {}
+        let data
+        try { data = JSON.parse(e.data) } catch { return }
+
+        if (data.type === 'challenge' && !authenticated) {
+          const identity = getIdentity()
+          if (!identity) { ws.close(); reject(new Error('No identity')); return }
+          signFn(data.nonce).then(sig => {
+            const authMsg = {
+              type: 'auth',
+              pubkey: identity.pubkey,
+              username: identity.username,
+              sig,
+              nonce: data.nonce,
+              usageKey: usageKey || ''
+            }
+            ws.send(JSON.stringify(authMsg))
+          })
+          return
+        }
+
+        if (data.type === 'auth_ok') {
+          authenticated = true
+          ws.send(JSON.stringify({ type: 'subscribe', roomId: roomCode }))
+          relayWs = ws
+          resolve(ws)
+          return
+        }
+
+        if (data.type === 'auth_fail') {
+          reject(new Error('Auth failed: ' + (data.reason || 'unknown')))
+          ws.close()
+          return
+        }
+
+        if (data.type === 'rate_limited') {
+          return
+        }
+
+        if (authenticated) {
+          try { onMessage(data) } catch {}
+        }
       }
+
+      ws.onopen = () => {}
       ws.onerror = () => reject(new Error('Relay connection failed'))
       ws.onclose = () => { relayWs = null }
     } catch (e) {

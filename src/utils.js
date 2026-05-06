@@ -14,6 +14,15 @@ export function pubKeyShort(pubkey) {
   return '@' + pubkey.slice(0, 4) + '…' + pubkey.slice(-4)
 }
 
+export function formatUserDisplay(pubkey, username, options = {}) {
+  if (!pubkey) return ''
+  const shortKey = pubkey.slice(0, 4)
+  const display = username ? `${username} (${shortKey})` : pubKeyShort(pubkey)
+  const cssClass = options.cssClass || 'user-display'
+  const title = options.title !== false ? 'Click to copy public key' : ''
+  return `<span class="${cssClass}" data-pubkey="${pubkey}"${title ? ` title="${title}"` : ''}>${escapeHtml(display)}</span>`
+}
+
 export async function sha256(data) {
   const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data
   const hash = await crypto.subtle.digest('SHA-256', buf)

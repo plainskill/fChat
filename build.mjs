@@ -16,7 +16,8 @@ const result = await esbuild.build({
 
 const js = new TextDecoder().decode(result.outputFiles[0].contents)
 const template = readFileSync('template.html', 'utf8')
-const html = template.replace('{{BUNDLE}}', js)
+const PLACEHOLDER = '__FCHAT_BUNDLE__'
+const html = template.replace(PLACEHOLDER, () => js.replace(/<\/script/gi, '<\\/script'))
 
 mkdirSync('dist', { recursive: true })
 writeFileSync('dist/index.html', html)

@@ -191,3 +191,19 @@ export async function importAESKey(rawKey) {
 export async function generateAESKey() {
   return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
 }
+
+export function importPublicJWKFromHex(hex) {
+  if (hex.length !== 128) throw new Error('Invalid pubkey hex length')
+  const x = base64urlEncode(hexToBytes(hex.slice(0, 64)))
+  const y = base64urlEncode(hexToBytes(hex.slice(64, 128)))
+  return crypto.subtle.importKey(
+    'jwk', { kty: 'EC', crv: 'P-256', x, y, ext: true },
+    { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']
+  )
+}
+
+function hexToBytes(hex) {
+  const buf = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < hex.length; i += 2) buf[i / 2] = parseInt(hex.slice(i, i + 2), 16)
+  return buf
+}

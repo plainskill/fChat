@@ -1,5 +1,5 @@
 const DB_NAME_PREFIX = 'fchat_'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 function openDB(roomCode) {
   const name = DB_NAME_PREFIX + roomCode.toLowerCase()
@@ -7,17 +7,25 @@ function openDB(roomCode) {
     const req = indexedDB.open(name, DB_VERSION)
     req.onupgradeneeded = (e) => {
       const db = e.target.result
-      if (!db.objectStoreNames.contains('messages')) {
-        const store = db.createObjectStore('messages', { keyPath: 'id' })
-        store.createIndex('timestamp', 'ts')
-        store.createIndex('author', 'author')
+      const oldVersion = e.oldVersion || 0
+      
+      if (oldVersion < 1) {
+        if (!db.objectStoreNames.contains('messages')) {
+          const store = db.createObjectStore('messages', { keyPath: 'id' })
+          store.createIndex('timestamp', 'ts')
+          store.createIndex('author', 'author')
+        }
+        if (!db.objectStoreNames.contains('config')) {
+          db.createObjectStore('config', { keyPath: 'key' })
+        }
+        if (!db.objectStoreNames.contains('proposals')) {
+          const store = db.createObjectStore('proposals', { keyPath: 'id' })
+          store.createIndex('timestamp', 'ts')
+        }
       }
-      if (!db.objectStoreNames.contains('config')) {
-        db.createObjectStore('config', { keyPath: 'key' })
-      }
-      if (!db.objectStoreNames.contains('proposals')) {
-        const store = db.createObjectStore('proposals', { keyPath: 'id' })
-        store.createIndex('timestamp', 'ts')
+      
+      if (oldVersion < 2) {
+        // Future migration: add new stores or indexes here
       }
     }
     req.onsuccess = () => resolve(req.result)
@@ -127,4 +135,39 @@ export async function deleteRoomData(roomCode) {
     req.onsuccess = () => resolve()
     req.onerror = () => reject(req.error)
   })
+}
+
+const VOTE_RECORDS_PREFIX = 'fchat_voted_'
+
+let voteLocks = new Map()
+
+export function getVoteRecords(roomCode) {
+  try {
+    return JSON.parse(localStorage.getItem(VOTE_RECORDS_PREFIX + roomCode) || '[]')
+  } catch { return [] }
+}
+
+export async function addVoteRecord(roomCode, proposalId, voter) {
+  let lock = voteLocks.get(roomCode) || Promise.resolve()
+  lock = (async () => {
+    try {
+      const records = getVoteRecords(roomCode)
+      const key = proposalId + ':' + voter
+      if (!records.includes(key)) {
+        records.push(key)
+        localStorage.setItem(VOTE_RECORDS_PREFIX + roomCode, JSON.stringify(records))
+      }
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') {
+        console.warn('localStorage quota exceeded')
+      }
+    }
+  })()
+  voteLocks.set(roomCode, lock)
+  await lock
+}
+
+export function hasVoted(roomCode, proposalId, voter) {
+  const records = getVoteRecords(roomCode)
+  return records.includes(proposalId + ':' + voter)
 }

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"log"
 	"sync"
 	"time"
 )
@@ -12,8 +13,11 @@ type IncomingMessage struct {
 }
 
 type Hub struct {
-	maxMsgAge   time.Duration
-	maxRoomMsgs int
+	usageKey   string
+	storage    *Storage
+	maxMsgAge  time.Duration
+	msgRate    float64
+	msgBurst   int
 
 	rooms   map[string]*Room
 	roomsMu sync.RWMutex
@@ -25,15 +29,18 @@ type Hub struct {
 	closeCh chan struct{}
 }
 
-func NewHub(maxMsgAge time.Duration, maxRoomMsgs int) *Hub {
+func NewHub(usageKey string, storage *Storage, maxMsgAge time.Duration, msgRate float64, msgBurst int) *Hub {
 	return &Hub{
-		maxMsgAge:   maxMsgAge,
-		maxRoomMsgs: maxRoomMsgs,
-		rooms:       make(map[string]*Room),
-		register:    make(chan *Client),
-		unregister:  make(chan *Client),
-		incoming:    make(chan *IncomingMessage, 256),
-		closeCh:     make(chan struct{}),
+		usageKey:   usageKey,
+		storage:    storage,
+		maxMsgAge:  maxMsgAge,
+		msgRate:    msgRate,
+		msgBurst:   msgBurst,
+		rooms:      make(map[string]*Room),
+		register:   make(chan *Client),
+		unregister: make(chan *Client),
+		incoming:   make(chan *IncomingMessage, 256),
+		closeCh:    make(chan struct{}),
 	}
 }
 
@@ -64,6 +71,12 @@ func (h *Hub) EvictLoop() {
 		select {
 		case <-ticker.C:
 			h.evictEmptyRooms()
+			if h.storage != nil {
+				n, err := h.storage.EvictOlderThan(h.maxMsgAge)
+				if err == nil && n > 0 {
+					log.Printf("evicted %d old messages", n)
+				}
+			}
 		case <-h.closeCh:
 			return
 		}
@@ -71,7 +84,6 @@ func (h *Hub) EvictLoop() {
 }
 
 func (h *Hub) handleRegister(client *Client) {
-	// Client will subscribe to a room via a message
 }
 
 func (h *Hub) handleUnregister(client *Client) {
@@ -96,73 +108,183 @@ func (h *Hub) handleMessage(msg *IncomingMessage) {
 		json.Unmarshal(t, &msgType)
 	}
 
+	if !msg.client.authenticated {
+		if msgType == "auth" {
+			h.handleAuth(msg.client, envelope)
+		}
+		return
+	}
+
+	if !msg.client.rateLimiter.Allow() {
+		resp, _ := jsonMarshal(map[string]string{"type": "rate_limited"})
+		msg.client.send <- resp
+		return
+	}
+
 	switch msgType {
 	case "subscribe":
-		var roomID string
-		if r, ok := envelope["roomId"]; ok {
-			json.Unmarshal(r, &roomID)
-		}
-		if roomID == "" {
-			return
-		}
-		if msg.client.roomID != "" && msg.client.roomID != roomID {
-			h.roomsMu.RLock()
-			if oldRoom, ok := h.rooms[msg.client.roomID]; ok {
-				oldRoom.unsubscribe(msg.client)
-			}
-			h.roomsMu.RUnlock()
-		}
-		msg.client.roomID = roomID
-		room := h.getOrCreateRoom(roomID)
-		room.subscribe(msg.client)
-
-		history := room.getHistory()
-		if len(history) > 0 {
-			resp, _ := json.Marshal(map[string]interface{}{
-				"type":     "sync_response",
-				"roomId":   roomID,
-				"messages": history,
-			})
-			msg.client.send <- resp
-		}
-
+		h.handleSubscribe(msg.client, envelope)
 	case "message":
-		var message json.RawMessage
-		if m, ok := envelope["message"]; ok {
-			message = m
-		} else {
-			message = msg.data
-		}
-
-		if msg.client.roomID != "" {
-			h.roomsMu.RLock()
-			if room, ok := h.rooms[msg.client.roomID]; ok {
-				room.broadcast(message, msg.client)
-				room.store(message)
-			}
-			h.roomsMu.RUnlock()
-		}
-
+		h.handleRoomMessage(msg.client, envelope)
 	case "sync_request":
-		var roomID string
-		var since float64
-		if r, ok := envelope["roomId"]; ok {
-			json.Unmarshal(r, &roomID)
-		}
-		if s, ok := envelope["since"]; ok {
-			json.Unmarshal(s, &since)
-		}
+		h.handleSyncRequest(msg.client, envelope)
+	case "unsubscribe":
+		h.handleUnsubscribe(msg.client)
+	}
+}
+
+func (h *Hub) handleAuth(client *Client, envelope map[string]json.RawMessage) {
+	var pubkey, username, sig, nonce, usageKey string
+	if v, ok := envelope["pubkey"]; ok {
+		json.Unmarshal(v, &pubkey)
+	}
+	if v, ok := envelope["username"]; ok {
+		json.Unmarshal(v, &username)
+	}
+	if v, ok := envelope["sig"]; ok {
+		json.Unmarshal(v, &sig)
+	}
+	if v, ok := envelope["nonce"]; ok {
+		json.Unmarshal(v, &nonce)
+	}
+	if v, ok := envelope["usageKey"]; ok {
+		json.Unmarshal(v, &usageKey)
+	}
+
+	if nonce != client.nonce {
+		resp, _ := jsonMarshal(map[string]string{"type": "auth_fail", "reason": "invalid_nonce"})
+		client.send <- resp
+		return
+	}
+
+	if h.usageKey != "" && usageKey != h.usageKey {
+		resp, _ := jsonMarshal(map[string]string{"type": "auth_fail", "reason": "invalid_usage_key"})
+		client.send <- resp
+		return
+	}
+
+	if !VerifySignature(pubkey, sig, nonce) {
+		resp, _ := jsonMarshal(map[string]string{"type": "auth_fail", "reason": "invalid_signature"})
+		client.send <- resp
+		return
+	}
+
+	client.authenticated = true
+	client.pubkey = pubkey
+	client.username = username
+
+	resp, _ := jsonMarshal(map[string]string{"type": "auth_ok"})
+	client.send <- resp
+	log.Printf("client authenticated: %s (%s)", username, pubkey[:16])
+}
+
+func (h *Hub) handleSubscribe(client *Client, envelope map[string]json.RawMessage) {
+	var roomID string
+	if v, ok := envelope["roomId"]; ok {
+		json.Unmarshal(v, &roomID)
+	}
+	if roomID == "" {
+		return
+	}
+
+	if client.roomID != "" && client.roomID != roomID {
 		h.roomsMu.RLock()
-		if room, ok := h.rooms[roomID]; ok {
-			history := room.getHistorySince(int64(since))
-			resp, _ := json.Marshal(map[string]interface{}{
-				"type":     "sync_response",
-				"roomId":   roomID,
-				"messages": history,
-			})
-			msg.client.send <- resp
+		if oldRoom, ok := h.rooms[client.roomID]; ok {
+			oldRoom.unsubscribe(client)
 		}
 		h.roomsMu.RUnlock()
+	}
+
+	client.roomID = roomID
+	room := h.getOrCreateRoom(roomID)
+	room.subscribe(client)
+
+	if h.storage != nil {
+		messages, err := h.storage.GetMessages(client.pubkey, roomID, 0)
+		if err == nil && len(messages) > 0 {
+			resp, _ := jsonMarshal(map[string]interface{}{
+				"type":     "sync_response",
+				"roomId":   roomID,
+				"messages": messages,
+			})
+			client.send <- resp
+		}
+	}
+}
+
+func (h *Hub) handleRoomMessage(client *Client, envelope map[string]json.RawMessage) {
+	if client.roomID == "" {
+		return
+	}
+
+	var message json.RawMessage
+	if m, ok := envelope["message"]; ok {
+		message = m
+	} else {
+		message = envelope["data"]
+	}
+
+	h.roomsMu.RLock()
+	room, ok := h.rooms[client.roomID]
+	h.roomsMu.RUnlock()
+	if !ok {
+		return
+	}
+
+	var msgTs struct {
+		Ts int64 `json:"ts"`
+	}
+	json.Unmarshal(message, &msgTs)
+	if msgTs.Ts == 0 {
+		msgTs.Ts = time.Now().UnixMilli()
+	}
+
+	if h.storage != nil {
+		subscriberPubkeys := room.subscriberPubkeys()
+		go h.storage.StoreForSubscribers(subscriberPubkeys, client.roomID, message, msgTs.Ts)
+	}
+
+	broadcast, _ := jsonMarshal(map[string]interface{}{
+		"type":    "message",
+		"roomId": client.roomID,
+		"from":    client.pubkey,
+		"message": json.RawMessage(message),
+	})
+
+	room.broadcastExcept(broadcast, client)
+}
+
+func (h *Hub) handleSyncRequest(client *Client, envelope map[string]json.RawMessage) {
+	var roomID string
+	var since float64
+	if v, ok := envelope["roomId"]; ok {
+		json.Unmarshal(v, &roomID)
+	}
+	if v, ok := envelope["since"]; ok {
+		json.Unmarshal(v, &since)
+	}
+
+	if h.storage != nil {
+		messages, err := h.storage.GetMessages(client.pubkey, roomID, int64(since))
+		if err == nil {
+			resp, _ := jsonMarshal(map[string]interface{}{
+				"type":     "sync_response",
+				"roomId":   roomID,
+				"messages": messages,
+			})
+			client.send <- resp
+		}
+	}
+}
+
+func (h *Hub) handleUnsubscribe(client *Client) {
+	if client.roomID != "" {
+		h.roomsMu.RLock()
+		if room, ok := h.rooms[client.roomID]; ok {
+			room.unsubscribe(client)
+		}
+		h.roomsMu.RUnlock()
+		client.roomID = ""
 	}
 }
 
@@ -174,13 +296,7 @@ func (h *Hub) getOrCreateRoom(roomID string) *Room {
 		return room
 	}
 
-	room := &Room{
-		id:          roomID,
-		maxMsgs:     h.maxRoomMsgs,
-		maxMsgAge:   h.maxMsgAge,
-		subscribers: make(map[*Client]struct{}),
-		messages:    make([]json.RawMessage, 0, h.maxRoomMsgs),
-	}
+	room := NewRoom(roomID)
 	h.rooms[roomID] = room
 	return room
 }
@@ -190,10 +306,12 @@ func (h *Hub) evictEmptyRooms() {
 	defer h.roomsMu.Unlock()
 
 	for id, room := range h.rooms {
-		room.mu.Lock()
-		if len(room.subscribers) == 0 {
+		if room.isEmpty() {
 			delete(h.rooms, id)
 		}
-		room.mu.Unlock()
 	}
+}
+
+func jsonMarshal(v interface{}) ([]byte, error) {
+	return json.Marshal(v)
 }

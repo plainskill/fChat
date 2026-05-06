@@ -1,4 +1,4 @@
-import { $, $$, on, formatTime, pubKeyShort, formatRoomCode } from './utils.js'
+import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, formatUserDisplay } from './utils.js'
 
 const views = ['welcome', 'recovery', 'import', 'home', 'room', 'settings']
 
@@ -130,13 +130,14 @@ export function renderHome(identity, rooms) {
   }
   list.innerHTML = rooms.map(r => {
     const name = r.name || formatRoomCode(r.code)
-    return `<div class="room-card" data-room-code="${r.code}">
+    const isPending = r.status === 'pending'
+    return `<div class="room-card${isPending ? ' room-pending' : ''}" data-room-code="${r.code}">
       ${avatarHTML(r.code, name, 40)}
       <div class="room-card-info">
-        <div class="room-card-name">${name}</div>
+        <div class="room-card-name">${name}${isPending ? ' <span class="pending-badge">Pending</span>' : ''}</div>
         <div class="room-card-meta">
           <span class="online-dot off"></span>
-          ${r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : 'New'}
+          ${isPending ? 'Awaiting approval' : (r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : 'New')}
         </div>
       </div>
       <button class="room-leave-btn" data-leave-room="${r.code}" aria-label="Leave room">✕</button>
@@ -153,6 +154,7 @@ export function renderRoomStatus(status) {
   const el = $('#room-status')
   const parts = []
   if (status.memberCount !== undefined) parts.push(`<span class="status-item">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
+  if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">🗳 ${Math.round(status.voteThreshold * 100)}% threshold</span>`)
   if (status.encrypted) parts.push(`<span class="status-item"><span class="lock-icon">🔒</span> E2EE</span>`)
   if (status.relayConnected) parts.push(`<span class="status-item"><span class="relay-icon">⚡</span> relay</span>`)
   el.innerHTML = parts.join('')
@@ -193,7 +195,8 @@ export function renderMessages(messages, identity) {
 
     if (msg.type === 'chat') {
       const isSelf = msg.author === identity?.pubkey
-      const authorName = isSelf ? identity.username : (msg.username || pubKeyShort(msg.author))
+      const username = isSelf ? identity.username : (msg.username || null)
+      const authorDisplay = formatUserDisplay(msg.author, username)
       const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
 
       if (gap) {
@@ -203,9 +206,9 @@ export function renderMessages(messages, identity) {
         const header = document.createElement('div')
         header.className = 'msg-group-header'
         header.innerHTML = `
-          ${avatarHTML(msg.author, authorName, 32)}
+          ${avatarHTML(msg.author, username || pubKeyShort(msg.author), 32)}
           <div class="msg-group-meta">
-            <span class="msg-author" style="color:${avatarColor(msg.author)}" data-pubkey="${msg.author}" title="Click to copy public key">${authorName}</span>
+            <span class="msg-author" style="color:${avatarColor(msg.author)}">${authorDisplay}</span>
             <span class="msg-time-inline">${formatTime(msg.ts)}</span>
           </div>
         `
@@ -225,6 +228,15 @@ export function renderMessages(messages, identity) {
         text.textContent = msg.content?.text || ''
       }
       div.appendChild(text)
+
+      const delBtn = document.createElement('button')
+      delBtn.className = 'msg-delete-btn'
+      delBtn.dataset.deleteMsg = msg.id
+      delBtn.dataset.deleteAuthor = msg.author
+      delBtn.dataset.deleteUsername = username
+      delBtn.title = 'Propose deletion'
+      delBtn.textContent = '🗑'
+      div.appendChild(delBtn)
 
       if (currentGroup) currentGroup.appendChild(div)
       else fragment.appendChild(div)
@@ -268,12 +280,12 @@ export function renderMembers(members, identity) {
   const list = $('#members-list')
   list.innerHTML = members.map(m => {
     const isSelf = m.pubkey === identity?.pubkey
-    const name = isSelf ? identity.username : (m.username || pubKeyShort(m.pubkey))
-    return `<div class="member-item" data-pubkey="${m.pubkey}" title="Click to copy public key" style="cursor:pointer">
-      ${avatarHTML(m.pubkey, name, 28)}
+    const username = isSelf ? identity.username : (m.username || null)
+    const display = formatUserDisplay(m.pubkey, username)
+    return `<div class="member-item" data-pubkey="${m.pubkey}" style="cursor:pointer">
+      ${avatarHTML(m.pubkey, username || pubKeyShort(m.pubkey), 28)}
       <div class="member-info">
-        <span class="member-name">${name}${isSelf ? ' (you)' : ''}</span>
-        <span class="member-pubkey">${pubKeyShort(m.pubkey)}</span>
+        ${display}${isSelf ? ' <span class="member-you">(you)</span>' : ''}
       </div>
     </div>`
   }).join('')
@@ -281,12 +293,23 @@ export function renderMembers(members, identity) {
 
 export function renderRelays(relays) {
   const list = $('#relay-list')
-  list.innerHTML = relays.map((url, i) => `
-    <div class="relay-item">
-      <span>${url}</span>
+  list.innerHTML = relays.map((url, i) => {
+    const key = getRelayUsageKey(url)
+    return `<div class="relay-item">
+      <div>
+        <span>${url}</span>
+        ${key ? '<span class="relay-key-badge">key</span>' : ''}
+      </div>
       <button class="btn btn-ghost btn-sm" data-remove-relay="${i}">✕</button>
-    </div>
-  `).join('')
+    </div>`
+  }).join('')
+}
+
+function getRelayUsageKey(url) {
+  try {
+    const all = JSON.parse(localStorage.getItem('fchat_relay_usage_keys') || '{}')
+    return all[url] || ''
+  } catch { return '' }
 }
 
 export function renderSettingsRecovery(words, visible) {

@@ -13,7 +13,10 @@ const DEFAULT_CONFIG = {
   max_proposals: 3,
   invite_only: false,
   ban_list: [],
+  muted_list: [],
   moderators: [],
+  allow_list: [],
+  creator: '',
   message_rate_limit: { count: 10, window_ms: 10000 }
 }
 
@@ -38,20 +41,21 @@ export async function createChatMessage(roomCode, text) {
   if (text.length > config.max_msg_length) throw new Error('Message too long (max ' + config.max_msg_length + ' chars)')
   checkRateLimit(config)
 
-  const id = await sha256(lastMessageId + identity.pubkey + Date.now() + text)
+  const ts = Date.now()
   const msg = {
     type: 'chat',
-    id,
+    id: '',
     prev: lastMessageId,
     author: identity.pubkey,
     username: identity.username,
-    ts: Date.now(),
+    ts,
     content: { text, encrypted: false },
     sig: ''
   }
 
+  msg.id = await sha256(lastMessageId + identity.pubkey + ts + text)
   msg.sig = await signMessage(msg)
-  lastMessageId = id
+  lastMessageId = msg.id
   recentMessages.push(msg.ts)
   await saveMessage(roomCode, msg)
   return msg

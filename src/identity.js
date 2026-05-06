@@ -5,8 +5,10 @@ import { pubKeyShort } from './utils.js'
 const IDENTITY_KEY = 'fchat_identity'
 const ROOMS_KEY = 'fchat_rooms'
 const RELAYS_KEY = 'fchat_relays'
+const RELAY_USAGE_KEYS = 'fchat_relay_usage_keys'
 
 let currentIdentity = null
+let roomsLock = Promise.resolve()
 
 export async function createIdentity(username) {
   const mnemonic = await generateMnemonic()
@@ -87,34 +89,86 @@ export async function sign(data) {
   return signatureToBase64(sig)
 }
 
-export function updateUsername(username) {
+export async function updateUsername(username) {
   if (!currentIdentity) return
   currentIdentity.username = username.trim().substring(0, 32)
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify(currentIdentity))
+  try {
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(currentIdentity))
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') {
+      console.warn('localStorage quota exceeded')
+    }
+  }
 }
 
 export function getRooms() {
   try { return JSON.parse(localStorage.getItem(ROOMS_KEY) || '[]') } catch { return [] }
 }
 
-export function addRoom(code, name) {
-  const rooms = getRooms()
-  if (rooms.find(r => r.code === code)) return
-  rooms.push({ code, name, joined: Date.now(), lastSeen: Date.now() })
-  localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+export async function addRoom(code, name, status = 'active') {
+  await roomsLock
+  roomsLock = (async () => {
+    try {
+      const rooms = getRooms()
+      const existing = rooms.find(r => r.code === code)
+      if (existing) {
+        existing.name = name
+        existing.status = status
+        existing.lastSeen = Date.now()
+      } else {
+        rooms.push({ code, name, status, joined: Date.now(), lastSeen: Date.now() })
+      }
+      localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') {
+        console.warn('localStorage quota exceeded - room not saved')
+      }
+    }
+  })()
+  await roomsLock
 }
 
-export function removeRoom(code) {
-  const rooms = getRooms().filter(r => r.code !== code)
-  localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+export async function removeRoom(code) {
+  await roomsLock
+  roomsLock = (async () => {
+    try {
+      const rooms = getRooms().filter(r => r.code !== code)
+      localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') {
+        console.warn('localStorage quota exceeded')
+      }
+    }
+  })()
+  await roomsLock
+  // Clean up IndexedDB
+  try {
+    await (await import('./storage.js')).deleteRoomData(code)
+  } catch (e) {
+    console.error('Failed to delete IndexedDB for room:', code, e)
+  }
 }
 
-export function updateRoomLastSeen(code) {
-  const rooms = getRooms()
-  const room = rooms.find(r => r.code === code)
-  if (room) { room.lastSeen = Date.now() }
-  localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+export async function updateRoomLastSeen(code) {
+  await roomsLock
+  roomsLock = (async () => {
+    try {
+      const rooms = getRooms()
+      const room = rooms.find(r => r.code === code)
+      if (room) {
+        room.lastSeen = Date.now()
+        localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+      }
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') {
+        console.warn('localStorage quota exceeded')
+      }
+    }
+  })()
+  await roomsLock
 }
+
+let relaysLock = Promise.resolve()
 
 export function getRelays(roomCode) {
   try {
@@ -123,19 +177,91 @@ export function getRelays(roomCode) {
   } catch { return [] }
 }
 
-export function setRelays(roomCode, urls) {
-  const all = JSON.parse(localStorage.getItem(RELAYS_KEY) || '{}')
-  if (urls.length === 0) { delete all[roomCode] }
-  else { all[roomCode] = urls }
-  localStorage.setItem(RELAYS_KEY, JSON.stringify(all))
+export async function setRelays(roomCode, urls) {
+  await relaysLock
+  relaysLock = (async () => {
+    try {
+      const all = JSON.parse(localStorage.getItem(RELAYS_KEY) || '{}')
+      if (urls.length === 0) { delete all[roomCode] }
+      else { all[roomCode] = urls }
+      localStorage.setItem(RELAYS_KEY, JSON.stringify(all))
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') {
+        console.warn('localStorage quota exceeded')
+      }
+    }
+  })()
+  await relaysLock
+}
+
+export function getRelayUsageKey(url) {
+  try {
+    const all = JSON.parse(localStorage.getItem(RELAY_USAGE_KEYS) || '{}')
+    return all[url] || ''
+  } catch { return '' }
+}
+
+let relayUsageLock = Promise.resolve()
+
+export async function setRelayUsageKey(url, key) {
+  await relayUsageLock
+  relayUsageLock = (async () => {
+    try {
+      const all = JSON.parse(localStorage.getItem(RELAY_USAGE_KEYS) || '{}')
+      if (key) { all[url] = key } else { delete all[url] }
+      localStorage.setItem(RELAY_USAGE_KEYS, JSON.stringify(all))
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') {
+        console.warn('localStorage quota exceeded')
+      }
+    }
+  })()
+  await relayUsageLock
 }
 
 export function clearAllData() {
   localStorage.removeItem(IDENTITY_KEY)
   localStorage.removeItem(ROOMS_KEY)
   localStorage.removeItem(RELAYS_KEY)
+  localStorage.removeItem(RELAY_USAGE_KEYS)
+  const keysToRemove = []
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (key && key.startsWith('fchat_voted_')) keysToRemove.push(key)
+  }
+  keysToRemove.forEach(k => localStorage.removeItem(k))
   indexedDB.databases?.().then(dbs => {
     dbs.forEach(db => { if (db.name?.startsWith('fchat_')) indexedDB.deleteDatabase(db.name) })
   })
   currentIdentity = null
+}
+
+export async function syncRoomsFromIndexedDB() {
+  const rooms = getRooms()
+  const storage = await import('./storage.js')
+  const updated = []
+  
+  for (const room of rooms) {
+    try {
+      const config = await storage.getConfig(room.code)
+      if (config && config.name && room.name !== config.name) {
+        room.name = config.name
+        updated.push(room.code)
+      }
+    } catch (e) {
+      console.warn('Failed to sync config for room:', room.code, e)
+    }
+  }
+  
+  if (updated.length > 0) {
+    try {
+      localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms))
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') {
+        console.warn('localStorage quota exceeded')
+      }
+    }
+  }
+  
+  return rooms
 }
