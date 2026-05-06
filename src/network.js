@@ -8,10 +8,7 @@ const TRACKERS = [
   'wss://tracker.openwebtorrent.com',
   'wss://tracker.btorrent.xyz',
   'wss://tracker.webtorrent.dev',
-  'wss://tracker.fastcast.nz',
-  'wss://tracker.sloppyta.co',
-  'wss://tracker.novage.com.ua',
-  'wss://tracker.openzarium.de'
+  'wss://tracker.fastcast.nz'
 ]
 let trysteroRoom = null
 let sendFn = null
@@ -22,23 +19,28 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   const trystero = await import('trystero/torrent')
   selfId = trystero.selfId || crypto.randomUUID()
   const config = { appId: APP_ID, relayUrls: TRACKERS }
-  trysteroRoom = trystero.joinRoom(config, topic)
+  
+  try {
+    trysteroRoom = trystero.joinRoom(config, topic)
+    
+    const [send, onMessage] = trysteroRoom.makeAction('msg')
+    sendFn = send
+    onMessage(onPeerMessage)
 
-  const [send, onMessage] = trysteroRoom.makeAction('msg')
-  sendFn = send
-  onMessage(onPeerMessage)
+    onPeerJoinCb = onPeerJoin
+    onPeerLeaveCb = onPeerLeave
 
-  onPeerJoinCb = onPeerJoin
-  onPeerLeaveCb = onPeerLeave
-
-  trysteroRoom.onPeerJoin(peerId => {
-    connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now() })
-    if (onPeerJoinCb) onPeerJoinCb(peerId)
-  })
-  trysteroRoom.onPeerLeave(peerId => {
-    connectedPeers.delete(peerId)
-    if (onPeerLeaveCb) onPeerLeaveCb(peerId)
-  })
+    trysteroRoom.onPeerJoin(peerId => {
+      connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now() })
+      if (onPeerJoinCb) onPeerJoinCb(peerId)
+    })
+    trysteroRoom.onPeerLeave(peerId => {
+      connectedPeers.delete(peerId)
+      if (onPeerLeaveCb) onPeerLeaveCb(peerId)
+    })
+  } catch (e) {
+    console.warn('P2P connection failed - relay will be used for messaging', e)
+  }
 
   currentRoom = code
   return trysteroRoom
