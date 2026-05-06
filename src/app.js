@@ -925,6 +925,8 @@ async function wireEvents() {
       if (leaveBtn) {
         const code = leaveBtn.dataset.leaveRoom
         if (code) {
+          const ok = await confirm('Leave room?', 'You will be removed from this room and will need to request to join again.')
+          if (!ok) return
           await removeRoom(code)
           const identity = getIdentity()
           if (identity) renderHome(identity, getRooms())
@@ -938,6 +940,8 @@ async function wireEvents() {
 
   $('#btn-leave-room')?.addEventListener('click', async () => {
     const code = currentRoomCode
+    const ok = await confirm('Leave room?', 'You will be removed from this room and will need to request to join again.')
+    if (!ok) return
     if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
     await leaveRoom()
     if (code) await removeRoom(code)
@@ -955,6 +959,8 @@ async function wireEvents() {
   })
 
   $('#btn-cancel-join')?.addEventListener('click', async () => {
+    const ok = await confirm('Cancel join request?', 'You will be removed from the waiting list and will need to request to join again.')
+    if (!ok) return
     if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
     const code = currentRoomCode
     await leaveRoom()
