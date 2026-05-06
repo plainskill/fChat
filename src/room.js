@@ -97,7 +97,11 @@ export async function loadConfig(roomCode) {
 
 export async function updateConfig(roomCode, changes) {
   const config = await getConfig(roomCode) || getDefaultConfig()
-  Object.assign(config, changes)
+  for (const [key, value] of Object.entries(changes)) {
+    if (value !== undefined && value !== null && value !== '') {
+      config[key] = value
+    }
+  }
   await saveConfig(roomCode, config)
   return config
 }

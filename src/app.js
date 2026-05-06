@@ -189,11 +189,18 @@ async function admitPeer(peerId, pubkey, username) {
   const msgs = await loadMessages(currentRoomCode)
   const rooms = getRooms().map(r => ({ code: r.code, name: r.name }))
   const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
+  // Ensure config has room name from localStorage if currentRoomConfig doesn't have it
+  const configToSend = currentRoomConfig || await loadConfig(currentRoomCode) || getDefaultConfig()
+  const roomData = getRooms().find(r => r.code === currentRoomCode)
+  const configWithName = {
+    ...configToSend,
+    name: configToSend.name || roomData?.name || formatRoomCode(currentRoomCode)
+  }
   sendToPeer(peerId, {
     type: 'join_approved',
     roomCode: currentRoomCode,
     messages: msgs.slice(-100),
-    config: currentRoomConfig,
+    config: configWithName,
     proposals: activeProposals,
     rooms
   })
@@ -461,8 +468,26 @@ async function handlePeerMessage(data, peerId) {
       if (newCount > 0) await refreshMessageList()
     }
     if (data.config) {
-      currentRoomConfig = { ...getDefaultConfig(), ...data.config }
-      await updateConfig(currentRoomCode, currentRoomConfig)
+      // Merge incoming config with existing, preferring existing non-empty values
+      const existingConfig = currentRoomConfig || await loadConfig(currentRoomCode) || getDefaultConfig()
+      const mergedConfig = { ...getDefaultConfig() }
+      // First apply existing config
+      for (const [key, value] of Object.entries(existingConfig)) {
+        if (value !== undefined && value !== null) {
+          mergedConfig[key] = value
+        }
+      }
+      // Then apply incoming config (but don't overwrite non-empty existing values with empty)
+      for (const [key, value] of Object.entries(data.config)) {
+        if (value !== undefined && value !== null) {
+          if (value === '' && mergedConfig[key] !== '' && mergedConfig[key] !== undefined) {
+            continue // Keep existing non-empty value
+          }
+          mergedConfig[key] = value
+        }
+      }
+      currentRoomConfig = mergedConfig
+      await updateConfig(currentRoomCode, mergedConfig)
       const roomName = currentRoomConfig.name || formatRoomCode(currentRoomCode)
       renderRoomHeader({ code: currentRoomCode, name: roomName })
       addRoom(currentRoomCode, roomName, 'active')
@@ -642,7 +667,13 @@ async function handlePeerMessage(data, peerId) {
     const allowedFields = ['name', 'encrypted', 'vote_threshold', 'standard_expiry_ms', 'quick_expiry_ms', 'invite_only', 'ban_list', 'allow_list', 'muted_list', 'moderators']
     const filtered = {}
     for (const key of allowedFields) {
-      if (data.config[key] !== undefined) filtered[key] = data.config[key]
+      const value = data.config[key]
+      if (value !== undefined && value !== null) {
+        if (key === 'name' && value === '' && currentRoomConfig?.name) {
+          continue // Don't overwrite existing name with empty string
+        }
+        filtered[key] = value
+      }
     }
     currentRoomConfig = { ...currentRoomConfig, ...filtered }
     await updateConfig(currentRoomCode, filtered)
