@@ -4,45 +4,108 @@ export let relayWs = null
 export let selfId = null
 
 const APP_ID = 'fchat-v0.1'
-const TRACKERS = [
-  'wss://tracker.openwebtorrent.com',
-  'wss://tracker.btorrent.xyz',
-  'wss://tracker.webtorrent.dev',
-  'wss://tracker.fastcast.nz'
-]
+
+// Multiple signaling strategies for reliability
+const SIGNALING_CONFIG = {
+  // WebTorrent trackers (decentralized, but unreliable)
+  torrent: [
+    'wss://tracker.openwebtorrent.com',
+    'wss://tracker.btorrent.xyz',
+    'wss://tracker.webtorrent.dev',
+    'wss://tracker.fastcast.nz',
+    'wss://tracker.sloppyta.co',
+    'wss://tracker.novage.com.ua'
+  ],
+  // MQTT brokers (more reliable, centralized)
+  mqtt: [
+    'wss://mqtt.citadel.tech:8883/mqtt',
+    'wss://broker.hivemq.com:8884/mqtt',
+    'wss://test.mosquitto.org:8884/mqtt'
+  ]
+}
 let trysteroRoom = null
 let sendFn = null
 let onPeerJoinCb = null
 let onPeerLeaveCb = null
 
 export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave) {
-  const trystero = await import('trystero/torrent')
-  selfId = trystero.selfId || crypto.randomUUID()
-  const config = { appId: APP_ID, relayUrls: TRACKERS }
+  selfId = crypto.randomUUID()
   
+  // Try to join with both torrent and MQTT for redundancy
+  let torrentRoom = null, mqttRoom = null, primarySend = null
+  
+  // Start with MQTT (more reliable)
   try {
-    trysteroRoom = trystero.joinRoom(config, topic)
-    
-    const [send, onMessage] = trysteroRoom.makeAction('msg')
-    sendFn = send
+    const trysteroMqtt = await import('trystero/mqtt')
+    mqttRoom = trysteroMqtt.joinRoom(
+      { appId: APP_ID, relayUrls: SIGNALING_CONFIG.mqtt },
+      topic
+    )
+    const [send, onMessage] = mqttRoom.makeAction('msg')
+    primarySend = send
     onMessage(onPeerMessage)
-
-    onPeerJoinCb = onPeerJoin
-    onPeerLeaveCb = onPeerLeave
-
-    trysteroRoom.onPeerJoin(peerId => {
-      connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now() })
-      if (onPeerJoinCb) onPeerJoinCb(peerId)
+    
+    mqttRoom.onPeerJoin(peerId => {
+      if (!connectedPeers.has(peerId)) {
+        connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'mqtt' })
+        if (onPeerJoinCb) onPeerJoinCb(peerId)
+      }
     })
-    trysteroRoom.onPeerLeave(peerId => {
+    mqttRoom.onPeerLeave(peerId => {
       connectedPeers.delete(peerId)
       if (onPeerLeaveCb) onPeerLeaveCb(peerId)
     })
   } catch (e) {
-    console.warn('P2P connection failed - relay will be used for messaging', e)
+    console.warn('MQTT signaling unavailable:', e.message)
   }
-
+  
+  // Also try torrent (decentralized)
+  try {
+    const trysteroTorrent = await import('trystero/torrent')
+    torrentRoom = trysteroTorrent.joinRoom(
+      { appId: APP_ID, relayUrls: SIGNALING_CONFIG.torrent },
+      topic
+    )
+    
+    // If no MQTT, use torrent for messaging
+    if (!primarySend) {
+      const [send, onMessage] = torrentRoom.makeAction('msg')
+      primarySend = send
+      onMessage(onPeerMessage)
+      
+      torrentRoom.onPeerJoin(peerId => {
+        if (!connectedPeers.has(peerId)) {
+          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
+          if (onPeerJoinCb) onPeerJoinCb(peerId)
+        }
+      })
+      torrentRoom.onPeerLeave(peerId => {
+        connectedPeers.delete(peerId)
+        if (onPeerLeaveCb) onPeerLeaveCb(peerId)
+      })
+    } else {
+      // Both available - listen on torrent too for extra peer discovery
+      const [, onMessage] = torrentRoom.makeAction('msg')
+      onMessage(onPeerMessage)
+      torrentRoom.onPeerJoin(peerId => {
+        if (!connectedPeers.has(peerId)) {
+          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
+          if (onPeerJoinCb) onPeerJoinCb(peerId)
+        }
+      })
+    }
+  } catch (e) {
+    console.warn('Torrent signaling unavailable:', e.message)
+  }
+  
+  if (!primarySend) {
+    throw new Error('No signaling available')
+  }
+  
+  sendFn = primarySend
+  trysteroRoom = mqttRoom || torrentRoom
   currentRoom = code
+  
   return trysteroRoom
 }
 
