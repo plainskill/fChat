@@ -19,6 +19,7 @@ let DOMPurifyFn = null
 let knownPeers = new Map()
 let pendingProposals = []
 let pendingJoins = new Map()
+let pendingJoinRequests = new Set()
 let isApproved = true
 let peerPubkeys = new Map()
 let joinExpiryTimer = null
@@ -374,6 +375,10 @@ async function handlePeerMessage(data, peerId) {
     if (isAllowed) {
       await admitPeer(peerId, data.pubkey, data.username)
     } else {
+      const requestKey = data.pubkey
+      if (pendingJoinRequests.has(requestKey)) return
+      pendingJoinRequests.add(requestKey)
+      
       const existingJoinProposal = pendingProposals.find(
         p => p.action === 'join' && p.payload?.pubkey === data.pubkey && !p.resolved && p.expires > Date.now()
       )
@@ -389,6 +394,8 @@ async function handlePeerMessage(data, peerId) {
         const displayName = data.username ? `${data.username} (${shortKey})` : pubKeyShort(data.pubkey)
         toast(`Join request from ${displayName}`, 'info')
       }
+      
+      setTimeout(() => pendingJoinRequests.delete(requestKey), 5000)
       sendToPeer(peerId, {
         type: 'join_pending',
         roomCode: currentRoomCode
