@@ -177,7 +177,7 @@ async function enterRoom(code) {
 const seenMessageIds = new Set()
 
 async function admitPeer(peerId, pubkey, username) {
-  const shortKey = pubkey.slice(0, 4)
+  const shortKey = pubkey.slice(2, 6)
   const displayName = username ? `${username} (${shortKey})` : pubKeyShort(pubkey)
   const sysMsg = await createSystemMessage(currentRoomCode, 'peer_join', {
     text: `${displayName} joined the room`,
@@ -219,7 +219,7 @@ function resolveUsernames(summary, payload) {
   const known = knownPeers.get(payload.pubkey)
   const username = payload.username || known?.username
   if (username) {
-    const shortKey = payload.pubkey.slice(0, 4)
+    const shortKey = payload.pubkey.slice(2, 6)
     const displayName = `${username} (${shortKey})`
     return summary
       .replace(pubKeyShort(payload.pubkey), displayName)
@@ -385,7 +385,7 @@ async function handlePeerMessage(data, peerId) {
         pendingProposals.push(proposal)
         broadcast({ ...proposal, roomCode: currentRoomCode })
         renderActiveProposals()
-        const shortKey = data.pubkey.slice(0, 4)
+        const shortKey = data.pubkey.slice(2, 6)
         const displayName = data.username ? `${data.username} (${shortKey})` : pubKeyShort(data.pubkey)
         toast(`Join request from ${displayName}`, 'info')
       }

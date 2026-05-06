@@ -11,12 +11,12 @@ export function formatRoomCode(code) {
 
 export function pubKeyShort(pubkey) {
   if (!pubkey || pubkey.length < 12) return pubkey || ''
-  return '@' + pubkey.slice(0, 4) + '…' + pubkey.slice(-4)
+  return '@' + pubkey.slice(2, 6) + '…' + pubkey.slice(-4)
 }
 
 export function formatUserDisplay(pubkey, username, options = {}) {
   if (!pubkey) return ''
-  const shortKey = pubkey.slice(0, 4)
+  const shortKey = pubkey.slice(2, 6)
   const display = username ? `${username} (${shortKey})` : pubKeyShort(pubkey)
   const cssClass = options.cssClass || 'user-display'
   const title = options.title !== false ? 'Click to copy public key' : ''
