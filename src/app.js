@@ -965,6 +965,13 @@ async function wireEvents() {
     showHome()
   })
 
+  $('#btn-back-home-waiting')?.addEventListener('click', () => {
+    if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
+    const overlay = document.getElementById('approval-overlay')
+    if (overlay) overlay.style.display = 'none'
+    showHome()
+  })
+
   $('#btn-cancel-join')?.addEventListener('click', async () => {
     const ok = await confirm('Cancel join request?', 'You will be removed from the waiting list and will need to request to join again.')
     if (!ok) return

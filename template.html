@@ -347,7 +347,10 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
       <div class="spinner"></div>
       <p style="font-weight:600;margin-top:8px">Waiting for Approval</p>
       <p class="hint" style="margin:4px 0 0">Room members are voting on your join request.</p>
-      <button id="btn-cancel-join" class="btn btn-ghost btn-sm" style="margin-top:12px">Cancel</button>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button id="btn-back-home-waiting" class="btn btn-ghost btn-sm">Back to Home</button>
+        <button id="btn-cancel-join" class="btn btn-ghost btn-sm">Cancel</button>
+      </div>
     </div>
     <div class="room-container">
       <header class="room-header">
