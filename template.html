@@ -444,6 +444,24 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
             <button id="btn-theme-system" class="btn btn-ghost btn-sm">System</button>
           </div>
         </div>
+        <div class="settings-section">
+          <h3>P2P Signaling</h3>
+          <p class="hint" style="margin-bottom:12px">Configure WebTorrent trackers and Nostr relays for peer discovery.</p>
+          
+          <h4 style="margin:0 0 8px;font-size:.85rem">WebTorrent Trackers</h4>
+          <div id="torrent-trackers-list" class="relay-list" style="margin-bottom:8px"></div>
+          <div class="input-row" style="margin-bottom:12px">
+            <input type="text" id="input-tracker-url" class="input" placeholder="wss://tracker.example.com">
+            <button id="btn-add-tracker" class="btn btn-secondary btn-sm">Add</button>
+          </div>
+          
+          <h4 style="margin:0 0 8px;font-size:.85rem">Nostr Relays</h4>
+          <div id="nostr-relays-list" class="relay-list" style="margin-bottom:8px"></div>
+          <div class="input-row">
+            <input type="text" id="input-nostr-url" class="input" placeholder="wss://relay.example.com">
+            <button id="btn-add-nostr" class="btn btn-secondary btn-sm">Add</button>
+          </div>
+        </div>
         <div class="settings-section danger">
           <h3>Danger Zone</h3>
           <button id="btn-clear-data" class="btn btn-danger btn-sm">Clear All Data</button>

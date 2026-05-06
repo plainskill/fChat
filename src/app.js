@@ -1,6 +1,6 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, formatUserDisplay, sha256 } from './utils.js'
 import { showView, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderHome, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, autoResizeTextarea, setTheme, confirm, initConfirmHandler } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB } from './identity.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays } from './identity.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
 import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig } from './room.js'
@@ -1187,6 +1187,80 @@ async function wireEvents() {
     relays.splice(idx, 1)
     await setRelays(rc, relays)
     renderRelays(relays)
+  })
+
+  // Torrent trackers
+  function renderTorrentTrackers() {
+    const trackers = getTorrentTrackers()
+    const list = $('#torrent-trackers-list')
+    if (!list) return
+    list.innerHTML = trackers.map((url, i) => `
+      <div class="relay-item">
+        <span>${url}</span>
+        <button class="btn btn-ghost btn-sm" data-remove-tracker="${i}">✕</button>
+      </div>
+    `).join('')
+  }
+
+  $('#btn-add-tracker')?.addEventListener('click', async () => {
+    const url = $('#input-tracker-url').value.trim()
+    if (!url || !url.startsWith('wss://')) { toast('Invalid tracker URL (must start with wss://)', 'error'); return }
+    const trackers = getTorrentTrackers()
+    if (!trackers.includes(url)) {
+      trackers.push(url)
+      await setTorrentTrackers(trackers)
+      renderTorrentTrackers()
+      $('#input-tracker-url').value = ''
+      toast('Tracker added', 'success')
+    }
+  })
+
+  on('[data-remove-tracker]', 'click', async (e, el) => {
+    const idx = parseInt(el.dataset.removeTracker)
+    const trackers = getTorrentTrackers()
+    trackers.splice(idx, 1)
+    await setTorrentTrackers(trackers)
+    renderTorrentTrackers()
+  })
+
+  // Nostr relays
+  function renderNostrRelays() {
+    const relays = getNostrRelays()
+    const list = $('#nostr-relays-list')
+    if (!list) return
+    list.innerHTML = relays.map((url, i) => `
+      <div class="relay-item">
+        <span>${url}</span>
+        <button class="btn btn-ghost btn-sm" data-remove-nostr="${i}">✕</button>
+      </div>
+    `).join('')
+  }
+
+  $('#btn-add-nostr')?.addEventListener('click', async () => {
+    const url = $('#input-nostr-url').value.trim()
+    if (!url || !url.startsWith('wss://')) { toast('Invalid relay URL (must start with wss://)', 'error'); return }
+    const relays = getNostrRelays()
+    if (!relays.includes(url)) {
+      relays.push(url)
+      await setNostrRelays(relays)
+      renderNostrRelays()
+      $('#input-nostr-url').value = ''
+      toast('Nostr relay added', 'success')
+    }
+  })
+
+  on('[data-remove-nostr]', 'click', async (e, el) => {
+    const idx = parseInt(el.dataset.removeNostr)
+    const relays = getNostrRelays()
+    relays.splice(idx, 1)
+    await setNostrRelays(relays)
+    renderNostrRelays()
+  })
+
+  // Render P2P settings when settings view is shown
+  $('#btn-settings')?.addEventListener('click', () => {
+    renderTorrentTrackers()
+    renderNostrRelays()
   })
 
   $('#btn-theme-dark')?.addEventListener('click', () => setTheme('dark'))

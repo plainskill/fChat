@@ -1,28 +1,11 @@
+import { getTorrentTrackers, getNostrRelays } from './identity.js'
+
 export let currentRoom = null
 export let connectedPeers = new Map()
 export let relayWs = null
 export let selfId = null
 
 const APP_ID = 'fchat-v0.1'
-
-// Multiple signaling strategies for reliability
-const SIGNALING_CONFIG = {
-  // WebTorrent trackers (decentralized)
-  torrent: [
-    'wss://tracker.openwebtorrent.com',
-    'wss://tracker.btorrent.xyz',
-    'wss://tracker.webtorrent.dev',
-    'wss://tracker.fastcast.nz',
-    'wss://tracker.sloppyta.co',
-    'wss://tracker.novage.com.ua'
-  ],
-  // Nostr relays (more reliable, decentralized)
-  nostr: [
-    'wss://relay.damus.io',
-    'wss://nos.lol',
-    'wss://relay.nostr.band'
-  ]
-}
 let trysteroRoom = null
 let sendFn = null
 let onPeerJoinCb = null
@@ -31,6 +14,10 @@ let onPeerLeaveCb = null
 export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave) {
   selfId = crypto.randomUUID()
   
+  // Get configured signaling servers
+  const torrentTrackers = getTorrentTrackers()
+  const nostrRelays = getNostrRelays()
+  
   // Try both torrent and nostr for maximum reliability
   let torrentRoom = null, nostrRoom = null, primarySend = null
   
@@ -38,7 +25,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   try {
     const trysteroNostr = await import('trystero/nostr')
     nostrRoom = trysteroNostr.joinRoom(
-      { appId: APP_ID, relayUrls: SIGNALING_CONFIG.nostr },
+      { appId: APP_ID, relayUrls: nostrRelays },
       topic
     )
     const [send, onMessage] = nostrRoom.makeAction('msg')
@@ -63,7 +50,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   try {
     const trysteroTorrent = await import('trystero/torrent')
     torrentRoom = trysteroTorrent.joinRoom(
-      { appId: APP_ID, relayUrls: SIGNALING_CONFIG.torrent },
+      { appId: APP_ID, relayUrls: torrentTrackers },
       topic
     )
     

@@ -6,6 +6,8 @@ const IDENTITY_KEY = 'fchat_identity'
 const ROOMS_KEY = 'fchat_rooms'
 const RELAYS_KEY = 'fchat_relays'
 const RELAY_USAGE_KEYS = 'fchat_relay_usage_keys'
+const TORRENT_TRACKERS_KEY = 'fchat_torrent_trackers'
+const NOSTR_RELAYS_KEY = 'fchat_nostr_relays'
 
 let currentIdentity = null
 let roomsLock = Promise.resolve()
@@ -264,4 +266,58 @@ export async function syncRoomsFromIndexedDB() {
   }
   
   return rooms
+}
+
+// Default signaling servers
+const DEFAULT_TORRENT_TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.btorrent.xyz',
+  'wss://tracker.webtorrent.dev',
+  'wss://tracker.fastcast.nz',
+  'wss://tracker.sloppyta.co',
+  'wss://tracker.novage.com.ua'
+]
+
+const DEFAULT_NOSTR_RELAYS = [
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.nostr.band'
+]
+
+export function getTorrentTrackers() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(TORRENT_TRACKERS_KEY))
+    return stored && stored.length > 0 ? stored : DEFAULT_TORRENT_TRACKERS
+  } catch {
+    return DEFAULT_TORRENT_TRACKERS
+  }
+}
+
+export async function setTorrentTrackers(trackers) {
+  try {
+    localStorage.setItem(TORRENT_TRACKERS_KEY, JSON.stringify(trackers))
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') {
+      console.warn('localStorage quota exceeded')
+    }
+  }
+}
+
+export function getNostrRelays() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(NOSTR_RELAYS_KEY))
+    return stored && stored.length > 0 ? stored : DEFAULT_NOSTR_RELAYS
+  } catch {
+    return DEFAULT_NOSTR_RELAYS
+  }
+}
+
+export async function setNostrRelays(relays) {
+  try {
+    localStorage.setItem(NOSTR_RELAYS_KEY, JSON.stringify(relays))
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') {
+      console.warn('localStorage quota exceeded')
+    }
+  }
 }
