@@ -1011,7 +1011,18 @@ async function wireEvents() {
     const panel = $('#members-panel')
     panel.classList.toggle('open')
     if (panel.classList.contains('open')) {
-      renderMembers([...knownPeers.values()], getIdentity())
+      // Show all approved members from allow_list, not just currently connected peers
+      const allowList = currentRoomConfig?.allow_list || []
+      const creator = currentRoomConfig?.creator
+      const members = allowList.map(pubkey => ({
+        pubkey,
+        username: knownPeers.get(pubkey)?.username || (creator === pubkey ? 'Creator' : null)
+      }))
+      // Also include creator if not in allow_list
+      if (creator && !allowList.includes(creator)) {
+        members.unshift({ pubkey: creator, username: 'Creator' })
+      }
+      renderMembers(members, getIdentity())
     }
   })
 
