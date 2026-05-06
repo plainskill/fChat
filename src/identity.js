@@ -8,6 +8,7 @@ const RELAYS_KEY = 'fchat_relays'
 const RELAY_USAGE_KEYS = 'fchat_relay_usage_keys'
 const TORRENT_TRACKERS_KEY = 'fchat_torrent_trackers'
 const NOSTR_RELAYS_KEY = 'fchat_nostr_relays'
+const IPFS_NODES_KEY = 'fchat_ipfs_nodes'
 
 let currentIdentity = null
 let roomsLock = Promise.resolve()
@@ -284,6 +285,12 @@ const DEFAULT_NOSTR_RELAYS = [
   'wss://relay.nostr.band'
 ]
 
+const DEFAULT_IPFS_NODES = [
+  'wss://node1.dnode.org',
+  'wss://node2.dnode.org',
+  'wss://node3.dnode.org'
+]
+
 export function getTorrentTrackers() {
   try {
     const stored = JSON.parse(localStorage.getItem(TORRENT_TRACKERS_KEY))
@@ -315,6 +322,25 @@ export function getNostrRelays() {
 export async function setNostrRelays(relays) {
   try {
     localStorage.setItem(NOSTR_RELAYS_KEY, JSON.stringify(relays))
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') {
+      console.warn('localStorage quota exceeded')
+    }
+  }
+}
+
+export function getIpfsNodes() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(IPFS_NODES_KEY))
+    return stored && stored.length > 0 ? stored : DEFAULT_IPFS_NODES
+  } catch {
+    return DEFAULT_IPFS_NODES
+  }
+}
+
+export async function setIpfsNodes(nodes) {
+  try {
+    localStorage.setItem(IPFS_NODES_KEY, JSON.stringify(nodes))
   } catch (e) {
     if (e.name === 'QuotaExceededError') {
       console.warn('localStorage quota exceeded')

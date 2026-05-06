@@ -1,4 +1,4 @@
-import { getTorrentTrackers, getNostrRelays } from './identity.js'
+import { getTorrentTrackers, getNostrRelays, getIpfsNodes } from './identity.js'
 
 export let currentRoom = null
 export let connectedPeers = new Map()
@@ -15,17 +15,18 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   selfId = crypto.randomUUID()
   
   // Get configured signaling servers
-  const torrentTrackers = getTorrentTrackers()
   const nostrRelays = getNostrRelays()
+  const torrentTrackers = getTorrentTrackers()
+  const ipfsNodes = getIpfsNodes()
   
-  // Try both torrent and nostr for maximum reliability
-  let torrentRoom = null, nostrRoom = null, primarySend = null
+  // Try all three strategies in parallel for maximum reliability
+  let nostrRoom = null, torrentRoom = null, ipfsRoom = null, primarySend = null
   
-  // Start with nostr (more reliable than torrent trackers)
+  // Try Nostr (decentralized, increasingly popular)
   try {
-    const trysteroNostr = await import('trystero/nostr')
+    const trysteroNostr = await import('@trystero-p2p/nostr')
     nostrRoom = trysteroNostr.joinRoom(
-      { appId: APP_ID, relayUrls: nostrRelays },
+      { appId: APP_ID, relayConfig: { urls: nostrRelays } },
       topic
     )
     const [send, onMessage] = nostrRoom.makeAction('msg')
@@ -46,15 +47,14 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
     console.warn('Nostr signaling unavailable:', e.message)
   }
   
-  // Also try torrent (decentralized)
+  // Try Torrent (decentralized, battle-tested)
   try {
-    const trysteroTorrent = await import('trystero/torrent')
+    const trysteroTorrent = await import('@trystero-p2p/torrent')
     torrentRoom = trysteroTorrent.joinRoom(
-      { appId: APP_ID, relayUrls: torrentTrackers },
+      { appId: APP_ID, relayConfig: { urls: torrentTrackers } },
       topic
     )
     
-    // If no nostr, use torrent for messaging
     if (!primarySend) {
       const [send, onMessage] = torrentRoom.makeAction('msg')
       primarySend = send
@@ -71,7 +71,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
         if (onPeerLeaveCb) onPeerLeaveCb(peerId)
       })
     } else {
-      // Both available - listen on torrent too for extra peer discovery
+      // Also listen on torrent for extra peer discovery
       const [, onMessage] = torrentRoom.makeAction('msg')
       onMessage(onPeerMessage)
       torrentRoom.onPeerJoin(peerId => {
@@ -85,12 +85,50 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
     console.warn('Torrent signaling unavailable:', e.message)
   }
   
+  // Try IPFS (decentralized, well-established)
+  try {
+    const trysteroIpfs = await import('@trystero-p2p/ipfs')
+    ipfsRoom = trysteroIpfs.joinRoom(
+      { appId: APP_ID, relayConfig: { urls: ipfsNodes } },
+      topic
+    )
+    
+    if (!primarySend) {
+      const [send, onMessage] = ipfsRoom.makeAction('msg')
+      primarySend = send
+      onMessage(onPeerMessage)
+      
+      ipfsRoom.onPeerJoin(peerId => {
+        if (!connectedPeers.has(peerId)) {
+          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'ipfs' })
+          if (onPeerJoinCb) onPeerJoinCb(peerId)
+        }
+      })
+      ipfsRoom.onPeerLeave(peerId => {
+        connectedPeers.delete(peerId)
+        if (onPeerLeaveCb) onPeerLeaveCb(peerId)
+      })
+    } else {
+      // Also listen on IPFS for extra peer discovery
+      const [, onMessage] = ipfsRoom.makeAction('msg')
+      onMessage(onPeerMessage)
+      ipfsRoom.onPeerJoin(peerId => {
+        if (!connectedPeers.has(peerId)) {
+          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'ipfs' })
+          if (onPeerJoinCb) onPeerJoinCb(peerId)
+        }
+      })
+    }
+  } catch (e) {
+    console.warn('IPFS signaling unavailable:', e.message)
+  }
+  
   if (!primarySend) {
-    throw new Error('No signaling available')
+    throw new Error('No signaling available - check network settings')
   }
   
   sendFn = primarySend
-  trysteroRoom = nostrRoom || torrentRoom
+  trysteroRoom = nostrRoom || torrentRoom || ipfsRoom
   currentRoom = code
   
   return trysteroRoom
