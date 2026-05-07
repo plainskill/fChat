@@ -1,11 +1,8 @@
 import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, formatUserDisplay } from './utils.js'
 
-const views = ['welcome', 'recovery', 'import', 'home', 'room', 'settings']
-
 const AVATAR_COLORS = [
-  '#7c3aed','#db2777','#ea580c','#ca8a04','#16a34a',
-  '#0891b2','#2563eb','#9333ea','#e11d48','#059669',
-  '#d97706','#4f46e5'
+  '#8b5cf6','#3b82f6','#06b6d4','#f43f5e','#f59e0b','#84cc16',
+  '#ec4899','#14b8a6','#6366f1','#ef4444','#22c55e','#f97316'
 ]
 
 function avatarColor(str) {
@@ -18,31 +15,38 @@ function avatarInitial(name) {
   return (name || '?')[0].toUpperCase()
 }
 
-function avatarHTML(pubkey, name, size = 32) {
+function avatarHTML(pubkey, name, size = 28) {
   const color = avatarColor(pubkey)
   const initial = avatarInitial(name)
-  const cls = size <= 28 ? 'member-avatar' : size <= 36 ? 'user-avatar' : size <= 40 ? 'room-avatar' : 'msg-avatar'
-  return `<div class="${cls}" style="background:${color};width:${size}px;height:${size}px;font-size:${Math.round(size * .4)}px">${initial}</div>`
+  const cls = size <= 24 ? 'msg-avatar' : size <= 28 ? 'sidebar-user-avatar' : 'sidebar-room-avatar'
+  return `<div class="${cls}" style="background:${color};width:${size}px;height:${size}px;font-size:${Math.round(size * .42)}px">${initial}</div>`
 }
 
 export { avatarColor, avatarHTML }
 
 export function showView(name) {
-  for (const v of views) {
-    const el = $(`#view-${v}`)
-    if (el) el.classList.toggle('active', v === name)
-  }
-  window.scrollTo(0, 0)
+  $('.content-view.active')?.classList.remove('active')
+  $(`#view-${name}`)?.classList.add('active')
+  
+  const empty = $('#content-empty')
+  if (empty) empty.style.display = (name === 'room' || name === 'settings') ? 'none' : 'flex'
+}
+
+export function showOverlay(name) {
+  $('.overlay-view.active')?.classList.remove('active')
+  $(`#overlay-${name}`)?.classList.add('active')
+}
+
+export function hideOverlay() {
+  $('.overlay-view.active')?.classList.remove('active')
 }
 
 export function showModal(id) {
-  const el = $(`#${id}`)
-  if (el) el.classList.add('active')
+  $(`#modal-${id}`)?.classList.add('active')
 }
 
 export function hideModal(id) {
-  const el = $(`#${id}`)
-  if (el) el.classList.remove('active')
+  $(`#modal-${id}`)?.classList.remove('active')
 }
 
 export function toast(message, type = 'info', duration = 4000) {
@@ -53,8 +57,8 @@ export function toast(message, type = 'info', duration = 4000) {
   el.innerHTML = `<span class="toast-icon">${icon}</span><span>${message}</span>`
   container.appendChild(el)
   setTimeout(() => {
-    el.style.animation = 'toast-out .25s ease forwards'
-    setTimeout(() => el.remove(), 250)
+    el.style.animation = 'toast-out .2s ease forwards'
+    setTimeout(() => el.remove(), 200)
   }, duration)
 }
 
@@ -115,32 +119,33 @@ export function getImportWords() {
     .filter(w => w.length > 0)
 }
 
-export function renderHome(identity, rooms) {
-  const avatarEl = $('#home-avatar') || document.querySelector('.home-header .user-avatar')
-  if (avatarEl) {
-    avatarEl.style.background = avatarColor(identity.pubkey)
-    avatarEl.textContent = avatarInitial(identity.username)
+export function renderSidebar(identity, rooms) {
+  const avatar = $('#sidebar-avatar')
+  if (avatar) {
+    avatar.style.background = avatarColor(identity.pubkey)
+    avatar.textContent = avatarInitial(identity.username)
   }
-  $('#home-username').textContent = identity.username
-  $('#home-pubkey').textContent = pubKeyShort(identity.pubkey)
+  $('#sidebar-username').textContent = identity.username
+  $('#sidebar-pubkey').textContent = pubKeyShort(identity.pubkey)
+  
   const list = $('#room-list-items')
   if (rooms.length === 0) {
-    list.innerHTML = '<div class="room-list-empty"><div class="empty-icon">🏠</div>No rooms yet. Create or join one to get started.</div>'
+    list.innerHTML = '<div style="padding:20px 12px;color:var(--text-muted);font-size:.8rem;text-align:center">No rooms yet</div>'
     return
   }
-  list.innerHTML = rooms.map(r => {
+  
+  const sorted = [...rooms].sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0))
+  
+  list.innerHTML = sorted.map(r => {
     const name = r.name || formatRoomCode(r.code)
     const isPending = r.status === 'pending'
-    return `<div class="room-card${isPending ? ' room-pending' : ''}" data-room-code="${r.code}">
-      ${avatarHTML(r.code, name, 40)}
-      <div class="room-card-info">
-        <div class="room-card-name">${name}${isPending ? ' <span class="pending-badge">Pending</span>' : ''}</div>
-        <div class="room-card-meta">
-          <span class="online-dot off"></span>
-          ${isPending ? 'Awaiting approval' : (r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : 'New')}
-        </div>
+    return `<div class="sidebar-room${isPending ? ' pending' : ''}" data-room-code="${r.code}">
+      ${avatarHTML(r.code, name, 28)}
+      <div class="sidebar-room-info">
+        <div class="sidebar-room-name">${name}${isPending ? ' <span class="pending-dot"></span>' : ''}</div>
+        <div class="sidebar-room-meta">${isPending ? 'Pending approval' : (r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : 'New')}</div>
       </div>
-      <button class="room-leave-btn" data-leave-room="${r.code}" aria-label="Leave room">✕</button>
+      <button class="sidebar-room-leave" data-leave-room="${r.code}" aria-label="Leave room">✕</button>
     </div>`
   }).join('')
 }
@@ -154,9 +159,9 @@ export function renderRoomStatus(status) {
   const el = $('#room-status')
   const parts = []
   if (status.memberCount !== undefined) parts.push(`<span class="status-item">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
-  if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">🗳 ${Math.round(status.voteThreshold * 100)}% threshold</span>`)
+  if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">🗳 ${Math.round(status.voteThreshold * 100)}%</span>`)
   parts.push(`<span class="status-item"><span class="lock-icon">${status.encrypted ? '🔒' : '🔓'}</span> E2EE${status.encrypted ? '' : ' off'}</span>`)
-  if (status.relayConnected) parts.push(`<span class="status-item"><span class="relay-icon">⚡</span> relay</span>`)
+  if (status.relayConnected) parts.push(`<span class="status-item">⚡ relay</span>`)
   el.innerHTML = parts.join('')
 }
 
@@ -176,7 +181,7 @@ export function renderMessages(messages, identity) {
     if (date !== lastDate) {
       const divider = document.createElement('div')
       divider.className = 'date-divider'
-      divider.textContent = date === new Date().toDateString() ? 'Today' : new Date(msg.ts).toLocaleDateString([], { month: 'long', day: 'numeric' })
+      divider.textContent = date === new Date().toDateString() ? 'Today' : new Date(msg.ts).toLocaleDateString([], { month: 'short', day: 'numeric' })
       fragment.appendChild(divider)
       lastDate = date
       lastAuthor = ''
@@ -206,7 +211,7 @@ export function renderMessages(messages, identity) {
         const header = document.createElement('div')
         header.className = 'msg-group-header'
         header.innerHTML = `
-          ${avatarHTML(msg.author, username || pubKeyShort(msg.author), 32)}
+          ${avatarHTML(msg.author, username || pubKeyShort(msg.author), 24)}
           <div class="msg-group-meta">
             <span class="msg-author" style="color:${avatarColor(msg.author)}">${authorDisplay}</span>
             <span class="msg-time-inline">${formatTime(msg.ts)}</span>
@@ -251,31 +256,6 @@ export function renderMessages(messages, identity) {
   area.scrollTop = area.scrollHeight
 }
 
-export function renderVoteBanner(proposal, votes, totalMembers, onVote) {
-  const el = document.createElement('div')
-  el.className = 'vote-banner'
-  el.dataset.proposalId = proposal.id
-
-  const yesCount = votes.filter(v => v.approve).length
-  const noCount = votes.filter(v => !v.approve).length
-  const totalVotes = yesCount + noCount
-  const remaining = Math.max(0, Math.round((proposal.expires - Date.now()) / 60000))
-
-  el.innerHTML = `
-    <span class="proposal-text">🗳️ ${proposal.username || pubKeyShort(proposal.author)} proposed: ${proposal.summary}</span>
-    <span class="vote-info">${totalVotes}/${totalMembers} voted · ${remaining}m left</span>
-    <div class="vote-btns">
-      <button class="btn btn-ghost btn-sm" data-vote="yes">👍 ${yesCount}</button>
-      <button class="btn btn-ghost btn-sm" data-vote="no">👎 ${noCount}</button>
-    </div>
-  `
-
-  el.querySelector('[data-vote="yes"]').addEventListener('click', () => onVote(proposal.id, true))
-  el.querySelector('[data-vote="no"]').addEventListener('click', () => onVote(proposal.id, false))
-
-  return el
-}
-
 export function renderMembers(members, identity) {
   const list = $('#members-list')
   list.innerHTML = members.map(m => {
@@ -283,7 +263,7 @@ export function renderMembers(members, identity) {
     const username = isSelf ? identity.username : (m.username || null)
     const display = formatUserDisplay(m.pubkey, username)
     return `<div class="member-item" data-pubkey="${m.pubkey}" style="cursor:pointer">
-      ${avatarHTML(m.pubkey, username || pubKeyShort(m.pubkey), 28)}
+      ${avatarHTML(m.pubkey, username || pubKeyShort(m.pubkey), 24)}
       <div class="member-info">
         ${display}${isSelf ? ' <span class="member-you">(you)</span>' : ''}
       </div>
@@ -335,17 +315,17 @@ export function confirm(title, message) {
     _confirmCb = resolve
     $('#confirm-title').textContent = title
     $('#confirm-message').textContent = message
-    showModal('modal-confirm')
+    showModal('confirm')
   })
 }
 
 export function initConfirmHandler() {
   $('#btn-confirm-ok').addEventListener('click', () => {
-    hideModal('modal-confirm')
+    hideModal('confirm')
     if (_confirmCb) { _confirmCb(true); _confirmCb = null }
   })
   $('#btn-confirm-cancel').addEventListener('click', () => {
-    hideModal('modal-confirm')
+    hideModal('confirm')
     if (_confirmCb) { _confirmCb(false); _confirmCb = null }
   })
 }
@@ -359,5 +339,54 @@ export function setTheme(theme) {
     document.documentElement.dataset.theme = theme
   }
   localStorage.setItem('fchat_theme', theme)
-  $$('.theme-toggle .btn').forEach(b => b.classList.toggle('active', b.id === `btn-theme-${theme}`))
+  $$('#btn-theme-dark, #btn-theme-light, #btn-theme-system').forEach(b => {
+    b.classList.toggle('active', b.id === `btn-theme-${theme}`)
+  })
+}
+
+export function renderAccentPicker(currentAccent) {
+  const container = $('#accent-picker')
+  if (!container) return
+  
+  const presets = [
+    { name: 'Violet', color: '#8b5cf6' },
+    { name: 'Blue', color: '#3b82f6' },
+    { name: 'Cyan', color: '#06b6d4' },
+    { name: 'Rose', color: '#f43f5e' },
+    { name: 'Amber', color: '#f59e0b' },
+    { name: 'Lime', color: '#84cc16' }
+  ]
+  
+  container.innerHTML = presets.map(p => `
+    <div class="accent-swatch${p.color === currentAccent ? ' active' : ''}" 
+         data-accent="${p.color}" 
+         style="background:${p.color}" 
+         title="${p.name}"></div>
+  `).join('') + `
+    <div class="accent-custom" title="Custom color">
+      <input type="color" id="input-accent-custom" value="${currentAccent}">
+      <div class="accent-custom-preview" style="background:${currentAccent}"></div>
+    </div>
+  `
+  
+  const preview = container.querySelector('.accent-custom-preview')
+  const customInput = $('#input-accent-custom')
+  if (customInput && preview) {
+    customInput.addEventListener('input', (e) => {
+      preview.style.background = e.target.value
+    })
+  }
+}
+
+export function applyAccentColor(color) {
+  const root = document.documentElement
+  root.style.setProperty('--accent', color)
+  
+  const r = parseInt(color.slice(1, 3), 16)
+  const g = parseInt(color.slice(3, 5), 16)
+  const b = parseInt(color.slice(5, 7), 16)
+  
+  const hover = `#${Math.max(0, r - 16).toString(16).padStart(2, '0')}${Math.max(0, g - 16).toString(16).padStart(2, '0')}${Math.max(0, b - 16).toString(16).padStart(2, '0')}`
+  root.style.setProperty('--accent-hover', hover)
+  root.style.setProperty('--accent-subtle', `rgba(${r},${g},${b},.08)`)
 }

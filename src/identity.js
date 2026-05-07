@@ -10,6 +10,9 @@ const TORRENT_TRACKERS_KEY = 'fchat_torrent_trackers'
 const NOSTR_RELAYS_KEY = 'fchat_nostr_relays'
 const NOSTR_OVERRIDE_KEY = 'fchat_nostr_override'
 const TORRENT_OVERRIDE_KEY = 'fchat_torrent_override'
+const ACCENT_COLOR_KEY = 'fchat_accent'
+
+const DEFAULT_ACCENT = '#8b5cf6'
 
 let currentIdentity = null
 let roomsLock = Promise.resolve()
@@ -228,16 +231,25 @@ export function clearAllData() {
   localStorage.removeItem(ROOMS_KEY)
   localStorage.removeItem(RELAYS_KEY)
   localStorage.removeItem(RELAY_USAGE_KEYS)
+  localStorage.removeItem(ACCENT_COLOR_KEY)
   const keysToRemove = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (key && key.startsWith('fchat_voted_')) keysToRemove.push(key)
+    if (key && (key.startsWith('fchat_voted_') || key.startsWith('fchat_nostr') || key.startsWith('fchat_torrent'))) keysToRemove.push(key)
   }
   keysToRemove.forEach(k => localStorage.removeItem(k))
   indexedDB.databases?.().then(dbs => {
     dbs.forEach(db => { if (db.name?.startsWith('fchat_')) indexedDB.deleteDatabase(db.name) })
   })
   currentIdentity = null
+}
+
+export function getAccentColor() {
+  return localStorage.getItem(ACCENT_COLOR_KEY) || DEFAULT_ACCENT
+}
+
+export function setAccentColor(color) {
+  localStorage.setItem(ACCENT_COLOR_KEY, color)
 }
 
 export async function syncRoomsFromIndexedDB() {

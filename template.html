@@ -9,399 +9,326 @@
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
-  --bg:#0a0a0f;--surface:#12121a;--surface-2:#1a1a26;--surface-3:#24243a;
-  --border:#1e1e30;--border-light:#161622;
-  --text:#e8e8f0;--text-secondary:#8888a0;--text-muted:#55556a;
-  --accent:#7c3aed;--accent-hover:#9333ea;--accent-muted:#5b21b6;--accent-subtle:rgba(124,58,237,.08);
+  --bg:#09090b;--surface:#111113;--surface-2:#18181b;--surface-3:#222225;
+  --border:#27272a;--border-light:#1c1c1e;
+  --text:#fafafa;--text-secondary:#a1a1aa;--text-muted:#52525b;
+  --accent:#8b5cf6;--accent-hover:#7c3aed;--accent-subtle:rgba(139,92,246,.08);
   --danger:#ef4444;--danger-muted:#dc2626;--danger-bg:rgba(239,68,68,.08);
   --success:#22c55e;--success-muted:#16a34a;--success-bg:rgba(34,197,94,.08);
   --warning:#f59e0b;--warning-muted:#d97706;--warning-bg:rgba(245,158,11,.08);
   --vote-yes:#22c55e;--vote-no:#ef4444;
-  --radius:8px;--radius-lg:12px;--radius-xl:16px;--radius-full:9999px;
-  --shadow:0 4px 24px rgba(0,0,0,.4);--shadow-sm:0 2px 8px rgba(0,0,0,.3);
+  --radius:3px;--radius-lg:4px;--radius-full:9999px;
   --font:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;
   --mono:'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
-  --transition:180ms cubic-bezier(.4,0,.2,1);
-  --msg-gap:2px;--msg-group-gap:12px;
+  --transition:120ms ease;
+  --sidebar-w:260px;
+  --msg-group-gap:12px;
 }
 [data-theme="light"]{
-  --bg:#f8f8fc;--surface:#ffffff;--surface-2:#f0f0f6;--surface-3:#e4e4ee;
-  --border:#dddde8;--border-light:#eeeef4;
-  --text:#111128;--text-secondary:#6666808;--text-muted:#888898;
-  --accent:#7c3aed;--accent-hover:#6d28d9;--accent-muted:#7c3aed;--accent-subtle:rgba(124,58,237,.06);
-  --danger:#ef4444;--danger-muted:#dc2626;--danger-bg:rgba(239,68,68,.05);
-  --success:#16a34a;--success-muted:#15803d;--success-bg:rgba(22,163,74,.05);
-  --warning:#d97706;--warning-muted:#b45309;--warning-bg:rgba(217,119,6,.05);
-  --vote-yes:#16a34a;--vote-no:#ef4444;
-  --shadow:0 4px 24px rgba(0,0,0,.08);--shadow-sm:0 2px 8px rgba(0,0,0,.05);
+  --bg:#fafafa;--surface:#ffffff;--surface-2:#f4f4f5;--surface-3:#e4e4e7;
+  --border:#d4d4d8;--border-light:#e4e4e7;
+  --text:#09090b;--text-secondary:#71717a;--text-muted:#a1a1aa;
+  --danger:#ef4444;--danger-muted:#dc2626;--danger-bg:rgba(239,68,68,.06);
+  --success:#16a34a;--success-muted:#15803d;--success-bg:rgba(22,163,74,.06);
+  --warning:#d97706;--warning-muted:#b45309;--warning-bg:rgba(217,119,6,.06);
 }
 html,body{height:100%;overflow:hidden}
-body{font-family:var(--font);font-size:14px;line-height:1.6;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+body{font-family:var(--font);font-size:13px;line-height:1.5;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
-code,pre,.mono{font-family:var(--mono);font-size:13px}
+code,pre,.mono{font-family:var(--mono);font-size:12px}
 
-.view{display:none;flex-direction:column;height:100vh;height:100dvh;width:100%;animation:viewIn .25s ease}
-.view.active{display:flex}
-@keyframes viewIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+#app{display:flex;height:100vh;height:100dvh;width:100%}
 
-.view-center{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;min-height:100dvh;padding:32px 24px;width:100%}
-.view-center>*{max-width:400px;width:100%}
+.sidebar{width:var(--sidebar-w);background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0;height:100%;overflow:hidden}
+.sidebar-brand{padding:16px;font-size:.9rem;font-weight:700;letter-spacing:-.02em;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px;color:var(--text)}
+.sidebar-brand-icon{width:20px;height:20px;background:var(--accent);border-radius:var(--radius);display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff}
+.sidebar-actions{display:flex;gap:4px;padding:8px 12px;border-bottom:1px solid var(--border)}
+.sidebar-actions .btn{flex:1}
+.sidebar-rooms{flex:1;overflow-y:auto;padding:4px 0}
+.sidebar-room{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;transition:background var(--transition);position:relative}
+.sidebar-room:hover{background:var(--surface-2)}
+.sidebar-room.active{background:var(--accent-subtle);border-right:2px solid var(--accent)}
+.sidebar-room-avatar{width:28px;height:28px;border-radius:var(--radius);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.7rem;color:#fff;flex-shrink:0}
+.sidebar-room-info{flex:1;min-width:0}
+.sidebar-room-name{font-size:.8rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-room-meta{font-size:.65rem;color:var(--text-muted);margin-top:1px}
+.sidebar-room-leave{position:absolute;right:8px;top:50%;transform:translateY(-50%);opacity:0;transition:opacity var(--transition);background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:.9rem;padding:4px;line-height:1}
+.sidebar-room:hover .sidebar-room-leave{opacity:.5}
+.sidebar-room-leave:hover{opacity:1!important;color:var(--danger)}
+.sidebar-room.pending{opacity:.6}
+.sidebar-room.pending .sidebar-room-name{font-style:italic}
+.pending-dot{width:6px;height:6px;border-radius:50%;background:var(--warning);flex-shrink:0}
+.sidebar-user{padding:12px;border-top:1px solid var(--border);cursor:pointer;transition:background var(--transition);display:flex;align-items:center;gap:8px}
+.sidebar-user:hover{background:var(--surface-2)}
+.sidebar-user-avatar{width:28px;height:28px;border-radius:var(--radius-full);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.7rem;color:#fff;flex-shrink:0}
+.sidebar-user-info{flex:1;min-width:0}
+.sidebar-user-name{font-size:.8rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar-user-key{font-size:.6rem;color:var(--text-muted);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-.brand{display:flex;align-items:center;gap:12px;margin-bottom:8px;animation:brandIn .6s cubic-bezier(.4,0,.2,1) both}
-.brand-icon{width:48px;height:48px;background:linear-gradient(135deg,var(--accent),var(--accent-hover));border-radius:var(--radius-lg);display:flex;align-items:center;justify-content:center;font-size:24px;animation:iconPulse 2s ease-in-out infinite alternate}
-.logo{font-size:2rem;font-weight:800;letter-spacing:-.04em;background:linear-gradient(135deg,var(--accent),var(--accent-hover));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
-.tagline{color:var(--text-secondary);margin-top:0;font-size:1rem;margin-bottom:36px;animation:fadeUp .5s .15s ease both}
-@keyframes brandIn{from{opacity:0;transform:scale(.8) translateY(-10px)}to{opacity:1;transform:scale(1) translateY(0)}}
-@keyframes iconPulse{from{box-shadow:0 0 0 0 rgba(124,58,237,.3)}to{box-shadow:0 0 20px 4px rgba(124,58,237,.15)}}
-@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.main-content{flex:1;display:flex;flex-direction:column;overflow:hidden;position:relative;min-width:0}
+.content-empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-muted);font-size:.85rem;background-image:radial-gradient(circle,var(--border) .5px,transparent .5px);background-size:20px 20px}
+.content-view{display:none;flex-direction:column;height:100%;flex:1}
+.content-view.active{display:flex}
 
-.form-group{margin-bottom:20px;width:100%;animation:fadeUp .4s ease both}
-.form-group:nth-child(2){animation-delay:.1s}
-.form-group:nth-child(3){animation-delay:.2s}
-.form-group:nth-child(4){animation-delay:.3s}
-.form-group label{display:block;font-size:.75rem;font-weight:600;color:var(--text-secondary);margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em}
-.input{width:100%;padding:12px 14px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text);font-size:.95rem;font-family:var(--font);outline:none;transition:all var(--transition)}
-.input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-subtle)}
-.input::placeholder{color:var(--text-muted)}
-.input-code{font-family:var(--mono);letter-spacing:.15em;text-transform:uppercase;text-align:center;font-size:1.15rem}
-.textarea{resize:none;overflow:hidden;line-height:1.5;min-height:44px;max-height:160px}
-select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%238888a0' d='M6 8L1 3h10z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center;padding-right:32px}
-
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 18px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2);color:var(--text);font-size:.875rem;font-family:var(--font);font-weight:550;cursor:pointer;transition:all var(--transition);white-space:nowrap;user-select:none;line-height:1;position:relative;overflow:hidden}
-.btn:hover{background:var(--surface-3);border-color:var(--surface-3)}
-.btn:active{transform:scale(.95)}
-.btn:disabled{opacity:.4;cursor:not-allowed;transform:none}
-.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 2px 12px rgba(124,58,237,.25)}
-.btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover);box-shadow:0 4px 16px rgba(124,58,237,.35);transform:translateY(-1px)}
-.btn-primary:active{transform:translateY(0) scale(.97)}
-.btn-secondary{background:var(--surface-2);border-color:var(--border);transition:all var(--transition)}
-.btn-secondary:hover{background:var(--surface-3);transform:translateY(-1px)}
-.btn-danger{background:var(--danger);border-color:var(--danger);color:#fff;transition:all var(--transition)}
-.btn-danger:hover{background:var(--danger-muted);border-color:var(--danger-muted);transform:translateY(-1px)}
-.btn-ghost{background:transparent;border-color:transparent;color:var(--text-secondary);transition:all var(--transition)}
-.btn-ghost:hover{background:var(--surface-2);color:var(--text)}
-.btn-ghost.active{background:var(--accent);color:#fff;border-color:var(--accent)}
-.btn-icon{width:36px;height:36px;padding:0;border-radius:var(--radius)}
-.btn-icon svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.btn-block{width:100%}
-.btn-sm{padding:6px 14px;font-size:.8rem}
-.btn-row{display:flex;gap:8px;width:100%;margin-top:12px}
-.divider-text{color:var(--text-muted);text-align:center;font-size:.85rem;margin:20px 0 8px;position:relative}
-.divider-text::before,.divider-text::after{content:'';position:absolute;top:50%;width:calc(50% - 40px);height:1px;background:var(--border)}
-.divider-text::before{left:0}
-.divider-text::after{right:0}
-
-.recovery-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:100%;margin:20px 0 24px;padding:16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg)}
-.recovery-word{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--surface-2);border-radius:var(--radius);font-size:.88rem;font-weight:500;animation:fadeUp .3s ease both}
-.recovery-word:nth-child(n){animation-delay:calc(var(--n,0) * 30ms)}
-.recovery-word .num{color:var(--accent);font-size:.7rem;font-weight:700;min-width:18px}
-
-.import-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:100%;margin:16px 0}
-.import-word-input{padding:10px 6px;text-align:center;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text);font-size:.85rem;font-family:var(--mono);outline:none;transition:all var(--transition)}
-.import-word-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-subtle)}
-
-.home-container{display:flex;flex-direction:column;height:100%;max-width:640px;margin:0 auto;padding:0 16px;width:100%}
-.home-header{display:flex;align-items:center;justify-content:space-between;padding:20px 0;border-bottom:1px solid var(--border)}
-.user-info{display:flex;align-items:center;gap:10px}
-.user-avatar{width:36px;height:36px;border-radius:var(--radius-full);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.9rem;color:#fff;flex-shrink:0}
-.user-meta{display:flex;flex-direction:column}
-.username{font-weight:700;font-size:1rem;line-height:1.2}
-.pubkey-short{color:var(--text-muted);font-family:var(--mono);font-size:.7rem}
-.home-actions{display:flex;gap:8px;padding:16px 0}
-.home-actions .btn{flex:1}
-.room-list{flex:1;overflow-y:auto;padding-bottom:16px}
-.room-list h3{color:var(--text-muted);font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;margin-bottom:10px;font-weight:700}
-.room-list-empty{color:var(--text-muted);text-align:center;padding:48px 0;font-size:.9rem}
-.room-list-empty .empty-icon{font-size:2.5rem;margin-bottom:12px;opacity:.4}
-.room-card{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);cursor:pointer;margin-bottom:8px;transition:all .2s cubic-bezier(.4,0,.2,1);animation:fadeUp .35s ease both}
-.room-card:nth-child(1){animation-delay:0s}
-.room-card:nth-child(2){animation-delay:.05s}
-.room-card:nth-child(3){animation-delay:.1s}
-.room-card:nth-child(4){animation-delay:.15s}
-.room-card:nth-child(5){animation-delay:.2s}
-.room-card:hover{background:var(--surface-2);border-color:var(--accent-muted);transform:translateY(-2px);box-shadow:var(--shadow-sm)}
-.room-card:active{transform:translateY(0) scale(.98)}
-.room-avatar{width:40px;height:40px;border-radius:var(--radius);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1rem;color:#fff;flex-shrink:0}
-.room-leave-btn{opacity:.6;transition:all .2s ease;flex-shrink:0;width:44px;height:44px;font-size:1.4rem;color:var(--text-muted);background:none;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;border-radius:var(--radius)}
-.room-card:hover .room-leave-btn{opacity:.9}
-.room-leave-btn:hover{opacity:1!important;background:var(--danger-bg);color:var(--danger);transform:scale(1.1)}
-.room-leave-btn:active{transform:scale(.9)}
-.pending-badge{font-size:.65rem;font-weight:600;background:var(--warning-bg);color:var(--warning);padding:2px 6px;border-radius:var(--radius-full);margin-left:6px;vertical-align:middle}
-.room-pending{opacity:.7;border-style:dashed}
-
-.room-card-info{flex:1;min-width:0}
-.room-card-name{font-weight:600;font-size:.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.room-card-meta{font-size:.75rem;color:var(--text-muted);margin-top:2px;display:flex;align-items:center;gap:6px}
-.online-dot{width:7px;height:7px;border-radius:50%;display:inline-block}
-.online-dot.on{background:var(--success);box-shadow:0 0 6px var(--success);animation:dotPulse 2s ease-in-out infinite}
-@keyframes dotPulse{0%,100%{box-shadow:0 0 4px var(--success)}50%{box-shadow:0 0 10px var(--success)}}
-.online-dot.off{background:var(--text-muted)}
-
-.room-container{display:flex;flex-direction:column;height:100%}
-.room-header{display:flex;align-items:center;gap:10px;padding:12px 14px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.room-header{display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.room-header .btn-icon{display:none}
 .room-title-area{flex:1;min-width:0}
-.room-title-area h2{font-size:1.05rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.room-code{font-family:var(--mono);font-size:.7rem;color:var(--text-muted);cursor:pointer;transition:all var(--transition);background:var(--surface-2);padding:2px 8px;border-radius:var(--radius-full);display:inline-block;margin-top:2px}
-.room-code:hover{color:var(--accent);background:var(--accent-subtle)}
+.room-title-area h2{font-size:.9rem;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.room-code{font-family:var(--mono);font-size:.65rem;color:var(--text-muted);cursor:pointer;transition:color var(--transition);background:var(--surface-2);padding:1px 6px;border-radius:var(--radius);display:inline-block;margin-top:2px}
+.room-code:hover{color:var(--accent)}
 .room-header-actions{display:flex;gap:2px}
-.room-status{display:flex;align-items:center;gap:12px;padding:6px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);font-size:.75rem;color:var(--text-secondary);flex-shrink:0;overflow-x:auto;white-space:nowrap}
+.room-status{display:flex;align-items:center;gap:12px;padding:4px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);font-size:.7rem;color:var(--text-secondary);flex-shrink:0;overflow-x:auto;white-space:nowrap}
 .room-status .status-item{display:flex;align-items:center;gap:4px}
 .room-status .lock-icon{color:var(--success)}
-.room-status .relay-icon{color:var(--accent)}
 
 .proposals-area{flex-shrink:0;overflow-y:auto;max-height:200px}
-.vote-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;background:var(--accent-subtle);border-left:3px solid var(--accent);border-bottom:1px solid var(--border);font-size:.85rem;animation:slideIn .3s ease both}
-@keyframes slideIn{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:translateX(0)}}
+.vote-banner{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 14px;background:var(--accent-subtle);border-left:2px solid var(--accent);border-bottom:1px solid var(--border);font-size:.8rem;animation:slideIn .2s ease both}
+@keyframes slideIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:translateX(0)}}
 .vote-banner .proposal-text{flex:1;min-width:0;color:var(--text)}
-.proposer-name{font-weight:600;cursor:pointer;border-bottom:1px dashed var(--text-muted)}
-.proposer-name:hover{color:var(--accent);border-bottom-color:var(--accent)}
 .user-display{font-weight:600;cursor:pointer;border-bottom:1px dashed var(--text-muted);transition:color var(--transition),border-color var(--transition)}
 .user-display:hover{color:var(--accent);border-bottom-color:var(--accent)}
-.vote-banner .vote-info{font-size:.72rem;color:var(--text-muted);font-family:var(--mono)}
+.vote-banner .vote-info{font-size:.65rem;color:var(--text-muted);font-family:var(--mono)}
 .vote-btns{display:flex;gap:4px}
-.vote-btns .btn{padding:4px 12px;font-size:.75rem;border-radius:var(--radius-full)}
-.vote-btns .btn[data-vote="yes"],.vote-btns .btn[data-vote-yes]{border-color:var(--success-muted);color:var(--success)}
-.vote-btns .btn[data-vote="no"],.vote-btns .btn[data-vote-no]{border-color:var(--danger-muted);color:var(--danger)}
+.vote-btns .btn{padding:3px 10px;font-size:.7rem;border-radius:var(--radius)}
+.vote-btns .btn[data-vote-yes]{border-color:var(--success-muted);color:var(--success)}
+.vote-btns .btn[data-vote-no]{border-color:var(--danger-muted);color:var(--danger)}
 .vote-btns .btn.active{background:var(--accent-subtle);border-color:var(--accent);color:var(--accent);font-weight:600}
 
-.message-area{flex:1;overflow-y:auto;padding:12px 16px 4px;display:flex;flex-direction:column}
-.msg-group{margin-bottom:var(--msg-group-gap);animation:msgIn .25s ease both}
-.msg-group-header{display:flex;align-items:center;gap:10px;margin-bottom:4px}
-@keyframes msgIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
-.msg-avatar{width:32px;height:32px;border-radius:var(--radius-full);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.75rem;color:#fff;flex-shrink:0}
+.message-area{flex:1;overflow-y:auto;padding:8px 14px 4px;display:flex;flex-direction:column}
+.msg-group{margin-bottom:var(--msg-group-gap);animation:msgIn .15s ease both}
+.msg-group-header{display:flex;align-items:center;gap:8px;margin-bottom:2px}
+@keyframes msgIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.msg-avatar{width:24px;height:24px;border-radius:var(--radius-full);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.6rem;color:#fff;flex-shrink:0}
 .msg-group-meta{flex:1;min-width:0}
-.msg-author{font-weight:600;font-size:.875rem;line-height:1.2;cursor:pointer;transition:opacity var(--transition)}
+.msg-author{font-weight:600;font-size:.8rem;line-height:1.2;cursor:pointer;transition:opacity var(--transition)}
 .msg-author:hover{opacity:.7}
-.msg-time-inline{font-size:.65rem;color:var(--text-muted);font-family:var(--mono);margin-left:8px}
-.message{padding:2px 0 2px 42px;max-width:100%;position:relative}
-.msg-delete-btn{position:absolute;top:2px;right:0;opacity:.35;background:none;border:none;cursor:pointer;font-size:.85rem;color:var(--text-muted);transition:all var(--transition);padding:2px 6px;border-radius:var(--radius)}
-.message:hover .msg-delete-btn{opacity:.7}
+.msg-time-inline{font-size:.6rem;color:var(--text-muted);font-family:var(--mono);margin-left:6px}
+.message{padding:1px 0 1px 32px;max-width:100%;position:relative}
+.msg-delete-btn{position:absolute;top:1px;right:0;opacity:0;background:none;border:none;cursor:pointer;font-size:.75rem;color:var(--text-muted);transition:opacity var(--transition);padding:2px 4px;border-radius:var(--radius)}
+.message:hover .msg-delete-btn{opacity:.5}
 .msg-delete-btn:hover{opacity:1!important;color:var(--danger);background:var(--danger-bg)}
-.msg-body{min-width:0;flex:1}
-.msg-text{word-break:break-word;line-height:1.55;font-size:.9rem}
+.msg-text{word-break:break-word;line-height:1.5;font-size:.85rem}
 .msg-text p{margin:0}
-.msg-text p+p{margin-top:8px}
-.msg-text code{background:var(--surface-2);padding:2px 6px;border-radius:4px;font-size:.85em}
-.msg-text pre{background:var(--surface-2);padding:12px;border-radius:var(--radius);overflow-x:auto;margin:8px 0;border:1px solid var(--border)}
+.msg-text p+p{margin-top:6px}
+.msg-text code{background:var(--surface-2);padding:1px 4px;border-radius:2px;font-size:.8em}
+.msg-text pre{background:var(--surface-2);padding:10px;border-radius:var(--radius);overflow-x:auto;margin:6px 0;border:1px solid var(--border)}
 .msg-text pre code{background:none;padding:0;border:none}
-.msg-text blockquote{border-left:3px solid var(--accent);padding-left:12px;color:var(--text-secondary);margin:8px 0}
+.msg-text blockquote{border-left:2px solid var(--accent);padding-left:10px;color:var(--text-secondary);margin:6px 0}
 .msg-text a{color:var(--accent)}
 .msg-text img{max-width:100%;border-radius:var(--radius)}
-.msg-system{color:var(--text-muted);font-size:.8rem;padding:6px 0;display:flex;align-items:center;gap:8px;justify-content:center;animation:fadeUp .3s ease both}
-.msg-system::before{content:'';width:20px;height:1px;background:var(--border);flex-shrink:0}
-.msg-system::after{content:'';width:20px;height:1px;background:var(--border);flex-shrink:0}
-.msg-deleted{color:var(--text-muted);font-style:italic;font-size:.8rem;padding:6px 0;text-align:center}
+.msg-system{color:var(--text-muted);font-size:.75rem;padding:4px 0;display:flex;align-items:center;gap:6px;justify-content:center}
+.msg-system::before,.msg-system::after{content:'';width:16px;height:1px;background:var(--border);flex-shrink:0}
+.msg-deleted{color:var(--text-muted);font-style:italic;font-size:.75rem;padding:4px 0;text-align:center}
 .msg-tombstone{opacity:.4}
-.date-divider{display:flex;align-items:center;gap:12px;padding:16px 0 6px;color:var(--text-muted);font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;font-weight:600;animation:fadeUp .3s ease both}
+.date-divider{display:flex;align-items:center;gap:8px;padding:12px 0 4px;color:var(--text-muted);font-size:.65rem;text-transform:uppercase;letter-spacing:.06em;font-weight:600}
 .date-divider::before,.date-divider::after{content:'';flex:1;height:1px;background:var(--border)}
 
-.message-input-area{display:flex;flex-direction:column;padding:10px 14px;background:var(--surface);border-top:1px solid var(--border);flex-shrink:0}
-.message-input-area .textarea{border-radius:var(--radius-xl);padding:10px 16px;font-size:.9rem;margin-bottom:6px;background:var(--surface-2);border:1px solid var(--border)}
-.message-input-area .textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-subtle)}
+.message-input-area{display:flex;flex-direction:column;padding:8px 14px;background:var(--surface);border-top:1px solid var(--border);flex-shrink:0}
+.message-input-area .textarea{border-radius:var(--radius);padding:8px 12px;font-size:.85rem;margin-bottom:4px;background:var(--surface-2);border:1px solid var(--border)}
+.message-input-area .textarea:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-subtle)}
 .input-actions{display:flex;justify-content:space-between;align-items:center}
-.input-hints{font-size:.7rem;color:var(--text-muted)}
+.input-hints{font-size:.65rem;color:var(--text-muted)}
 .input-btns{display:flex;gap:4px}
 
-.settings-container{display:flex;flex-direction:column;height:100%;max-width:640px;margin:0 auto;width:100%}
-.settings-header{display:flex;align-items:center;gap:12px;padding:20px 16px;border-bottom:1px solid var(--border);flex-shrink:0}
-.settings-header h2{font-size:1.1rem;font-weight:700}
-.settings-body{flex:1;overflow-y:auto;padding:20px 16px}
-.settings-section{margin-bottom:28px;padding-bottom:28px;border-bottom:1px solid var(--border)}
+.settings-view{display:none;flex-direction:column;height:100%;flex:1;overflow:hidden}
+.settings-view.active{display:flex}
+.settings-header{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);flex-shrink:0}
+.settings-header h2{font-size:.9rem;font-weight:700}
+.settings-body{flex:1;overflow-y:auto;padding:16px 14px}
+.settings-section{margin-bottom:24px;padding-bottom:24px;border-bottom:1px solid var(--border)}
 .settings-section:last-child{border-bottom:none}
-.settings-section h3{font-size:.85rem;margin-bottom:14px;font-weight:700}
+.settings-section h3{font-size:.75rem;margin-bottom:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--text-secondary)}
 .settings-section.danger{border-color:var(--danger-muted)}
 .settings-section.danger h3{color:var(--danger)}
-.input-row{display:flex;gap:8px}
+.input-row{display:flex;gap:6px}
 .input-row .input{flex:1}
-.hint{color:var(--text-muted);font-size:.8rem;margin:4px 0 8px}
-.theme-toggle{display:flex;gap:2px;background:var(--surface-2);padding:4px;border-radius:var(--radius);border:1px solid var(--border)}
-.relay-item{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:6px;font-family:var(--mono);font-size:.78rem;word-break:break-all}
-.relay-item .btn{flex-shrink:0;margin-left:8px}
-.relay-key-badge{font-size:.6rem;font-weight:600;background:var(--accent-subtle);color:var(--accent);padding:1px 6px;border-radius:var(--radius-full);margin-left:6px;vertical-align:middle;font-family:var(--font)}
-.recovery-reveal{padding:14px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);margin-top:8px;font-family:var(--mono);font-size:.78rem;line-height:2;display:none}
-.recovery-reveal.visible{display:block;animation:fadeUp .3s ease both}
 
-.modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);backdrop-filter:blur(4px);z-index:100;align-items:center;justify-content:center;padding:16px;animation:modalBgIn .2s ease}
+.form-group{margin-bottom:16px;width:100%}
+.form-group label{display:block;font-size:.65rem;font-weight:600;color:var(--text-secondary);margin-bottom:6px;text-transform:uppercase;letter-spacing:.04em}
+.input{width:100%;padding:8px 10px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text);font-size:.85rem;font-family:var(--font);outline:none;transition:border-color var(--transition),box-shadow var(--transition)}
+.input:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-subtle)}
+.input::placeholder{color:var(--text-muted)}
+.input-code{font-family:var(--mono);letter-spacing:.12em;text-transform:uppercase;text-align:center;font-size:1rem}
+.textarea{resize:none;overflow:hidden;line-height:1.5;min-height:40px;max-height:160px}
+select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath fill='%23a1a1aa' d='M5 7L1 3h8z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;padding-right:28px}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:6px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2);color:var(--text);font-size:.8rem;font-family:var(--font);font-weight:550;cursor:pointer;transition:all var(--transition);white-space:nowrap;user-select:none;line-height:1}
+.btn:hover{background:var(--surface-3);border-color:var(--surface-3)}
+.btn:active{transform:scale(.97)}
+.btn:disabled{opacity:.3;cursor:not-allowed;transform:none}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn-secondary{background:var(--surface-2);border-color:var(--border)}
+.btn-secondary:hover{background:var(--surface-3)}
+.btn-danger{background:var(--danger);border-color:var(--danger);color:#fff}
+.btn-danger:hover{background:var(--danger-muted);border-color:var(--danger-muted)}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--text-secondary)}
+.btn-ghost:hover{background:var(--surface-2);color:var(--text)}
+.btn-ghost.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn-icon{width:28px;height:28px;padding:0;border-radius:var(--radius)}
+.btn-icon svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.btn-block{width:100%}
+.btn-sm{padding:4px 10px;font-size:.75rem}
+.btn-row{display:flex;gap:6px;width:100%;margin-top:10px}
+
+.accent-picker{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.accent-swatch{width:24px;height:24px;border-radius:var(--radius);border:2px solid transparent;cursor:pointer;transition:border-color var(--transition),transform var(--transition)}
+.accent-swatch:hover{transform:scale(1.15)}
+.accent-swatch.active{border-color:var(--text)}
+.accent-custom{width:24px;height:24px;border-radius:var(--radius);border:1px dashed var(--border);cursor:pointer;padding:0;overflow:hidden;position:relative}
+.accent-custom input{position:absolute;inset:-4px;width:calc(100% + 8px);height:calc(100% + 8px);cursor:pointer;opacity:0}
+.accent-custom-preview{width:100%;height:100%;border-radius:var(--radius)}
+
+.hint{color:var(--text-muted);font-size:.75rem;margin:2px 0 6px}
+.relay-item{display:flex;align-items:center;justify-content:space-between;padding:6px 8px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:4px;font-family:var(--mono);font-size:.7rem;word-break:break-all}
+.relay-item .btn{flex-shrink:0;margin-left:6px}
+.relay-key-badge{font-size:.55rem;font-weight:600;background:var(--accent-subtle);color:var(--accent);padding:0 4px;border-radius:var(--radius-full);margin-left:4px;vertical-align:middle;font-family:var(--font)}
+.recovery-reveal{padding:10px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);margin-top:6px;font-family:var(--mono);font-size:.7rem;line-height:2;display:none}
+.recovery-reveal.visible{display:block}
+.recovery-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;width:100%;margin:16px 0 20px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}
+.recovery-word{display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--surface-2);border-radius:var(--radius);font-size:.8rem;font-weight:500}
+.recovery-word .num{color:var(--accent);font-size:.65rem;font-weight:700;min-width:16px}
+.import-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;width:100%;margin:12px 0}
+.import-word-input{padding:8px 4px;text-align:center;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text);font-size:.8rem;font-family:var(--mono);outline:none;transition:border-color var(--transition)}
+.import-word-input:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-subtle)}
+
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:100;align-items:center;justify-content:center;padding:16px}
 .modal-overlay.active{display:flex}
-@keyframes modalBgIn{from{opacity:0}to{opacity:1}}
-.modal{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-xl);padding:24px;width:100%;max-width:400px;box-shadow:var(--shadow);animation:modalIn .2s ease}
-@keyframes modalIn{from{opacity:0;transform:scale(.95) translateY(8px)}to{opacity:1;transform:scale(1) translateY(0)}}
-.modal h3{margin-bottom:20px;font-size:1.1rem;font-weight:700}
-.speed-toggle{display:flex;gap:2px;background:var(--surface-2);padding:4px;border-radius:var(--radius);border:1px solid var(--border)}
-.proposal-fields{margin-bottom:16px}
+.modal{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:20px;width:100%;max-width:380px;animation:modalIn .15s ease}
+@keyframes modalIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.modal h3{margin-bottom:16px;font-size:.95rem;font-weight:700}
+.speed-toggle{display:flex;gap:2px;background:var(--surface-2);padding:2px;border-radius:var(--radius);border:1px solid var(--border)}
+.proposal-fields{margin-bottom:12px}
 
-.toast-container{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;max-width:420px;width:calc(100% - 32px)}
-.toast{display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-full);font-size:.85rem;box-shadow:var(--shadow);animation:toastIn .3s cubic-bezier(.4,0,.2,1);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.toast-icon{flex-shrink:0;width:18px;height:18px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;line-height:1}
+.toast-container{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:6px;max-width:380px;width:calc(100% - 32px)}
+.toast{display:flex;align-items:center;gap:6px;padding:8px 12px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);font-size:.8rem;box-shadow:0 2px 8px rgba(0,0,0,.3);animation:toastIn .2s ease;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toast-icon{flex-shrink:0;width:16px;height:16px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:10px;line-height:1}
 .toast-error{border-color:var(--danger-muted)}
 .toast-error .toast-icon{background:var(--danger);color:#fff}
 .toast-success{border-color:var(--success-muted)}
 .toast-success .toast-icon{background:var(--success);color:#fff}
-@keyframes toastIn{from{opacity:0;transform:translateY(16px) scale(.96)}to{opacity:1;transform:translateY(0) scale(1)}}
-@keyframes toast-out{from{opacity:1;transform:translateY(0) scale(1)}to{opacity:0;transform:translateY(-8px) scale(.96)}}
+@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes toast-out{from{opacity:1}to{opacity:0;transform:translateY(-4px)}}
 
-.members-panel{position:fixed;right:0;top:0;bottom:0;width:280px;background:var(--surface);border-left:1px solid var(--border);z-index:50;transform:translateX(100%);transition:transform .25s cubic-bezier(.4,0,.2,1);overflow-y:auto;padding:20px;box-shadow:-4px 0 24px rgba(0,0,0,.2)}
+.members-panel{position:fixed;right:0;top:0;bottom:0;width:260px;background:var(--surface);border-left:1px solid var(--border);z-index:50;transform:translateX(100%);transition:transform .2s ease;overflow-y:auto;padding:16px}
 .members-panel.open{transform:translateX(0)}
-.members-panel h3{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);margin-bottom:16px;font-weight:700}
-.member-item{display:flex;align-items:center;gap:10px;padding:10px 0;font-size:.9rem;animation:fadeUp .2s ease both}
-.member-item:nth-child(n+1){animation-delay:calc((var(--n,0) - 1) * 40ms)}
-.member-avatar{width:28px;height:28px;border-radius:var(--radius-full);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.65rem;color:#fff;flex-shrink:0}
+.members-panel h3{font-size:.65rem;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);margin-bottom:12px;font-weight:700}
+.member-item{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:.8rem}
+.member-avatar{width:24px;height:24px;border-radius:var(--radius-full);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:.55rem;color:#fff;flex-shrink:0}
 .member-info{display:flex;flex-direction:column;min-width:0}
-.member-info .user-display{font-size:.85rem;line-height:1.2}
-.member-you{font-size:.65rem;color:var(--text-muted);font-weight:400}
+.member-info .user-display{font-size:.8rem;line-height:1.2}
+.member-you{font-size:.6rem;color:var(--text-muted);font-weight:400}
 
-.connecting-overlay{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:10}
 .approval-overlay{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;z-index:15;opacity:.95}
-.spinner{width:24px;height:24px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+.spinner{width:20px;height:20px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .6s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+.overlay-view{display:none;position:fixed;inset:0;z-index:80;background:var(--bg);flex-direction:column;align-items:center;justify-content:center;padding:32px 24px}
+.overlay-view.active{display:flex}
+.overlay-view>*{max-width:380px;width:100%}
+.overlay-brand{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.overlay-brand-icon{width:36px;height:36px;background:var(--accent);border-radius:var(--radius);display:flex;align-items:center;justify-content:center;font-size:18px;color:#fff}
+.overlay-logo{font-size:1.6rem;font-weight:800;letter-spacing:-.03em;color:var(--text)}
+.overlay-tagline{color:var(--text-secondary);font-size:.85rem;margin-bottom:28px}
+.divider-text{color:var(--text-muted);text-align:center;font-size:.75rem;margin:16px 0 6px;position:relative}
+.divider-text::before,.divider-text::after{content:'';position:absolute;top:50%;width:calc(50% - 30px);height:1px;background:var(--border)}
+.divider-text::before{left:0}
+.divider-text::after{right:0}
 
 .hidden{display:none!important}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
 
-@media(max-width:640px){
-  .recovery-grid{grid-template-columns:repeat(2,1fr)}
-  .import-grid{grid-template-columns:repeat(2,1fr)}
-  .room-header .room-title-area h2{max-width:140px}
+@media(max-width:768px){
+  .sidebar{display:none}
+  .sidebar.mobile-open{display:flex;position:fixed;inset:0;width:100%;z-index:60}
+  .main-content{width:100%}
+  .room-header .btn-icon{display:flex}
   .members-panel{width:100%}
-  .home-actions{flex-direction:column}
-  .toast-container{left:16px;right:16px;max-width:none;bottom:12px;transform:none;width:auto}
-  .message-area{padding:8px 10px}
+  .toast-container{left:12px;right:12px;max-width:none;bottom:8px;transform:none;width:auto}
+  .message-area{padding:6px 10px}
   .message{padding-left:0}
   .msg-group-header .msg-avatar{display:none}
+  .recovery-grid{grid-template-columns:repeat(2,1fr)}
+  .import-grid{grid-template-columns:repeat(2,1fr)}
 }
 </style>
 </head>
 <body>
 <div id="app">
 
-  <section id="view-welcome" class="view active">
-    <div class="view-center">
-      <div class="brand">
-        <div class="brand-icon">💬</div>
-        <h1 class="logo">fChat</h1>
-      </div>
-      <p class="tagline">Decentralized. Democratic. Yours.</p>
-      <div class="form-group">
-        <label for="input-username">What should we call you?</label>
-        <input type="text" id="input-username" class="input" placeholder="Your name" maxlength="32" autocomplete="off" autofocus>
-      </div>
-      <button id="btn-get-started" class="btn btn-primary btn-block" disabled>Get Started</button>
-      <p class="divider-text">or</p>
-      <button id="btn-show-import" class="btn btn-ghost btn-block">Already have an identity?</button>
+  <aside id="sidebar" class="sidebar">
+    <div class="sidebar-brand">
+      <div class="sidebar-brand-icon">💬</div>
+      fChat
     </div>
-  </section>
-
-  <section id="view-recovery" class="view">
-    <div class="view-center">
-      <h2 style="font-weight:700;margin-bottom:4px">Your Recovery Phrase</h2>
-      <p class="hint">Save these 12 words somewhere safe. You'll need them to recover your identity on other devices.</p>
-      <div id="recovery-words" class="recovery-grid"></div>
-      <div class="btn-row">
-        <button id="btn-saved-phrase" class="btn btn-primary" style="flex:2">I've Saved It</button>
-        <button id="btn-copy-phrase" class="btn btn-secondary" style="flex:1">Copy</button>
+    <div class="sidebar-actions">
+      <button id="btn-new-room" class="btn btn-primary btn-sm">+ New</button>
+      <button id="btn-join-room" class="btn btn-secondary btn-sm">Join</button>
+    </div>
+    <div class="sidebar-rooms" id="room-list-items"></div>
+    <div class="sidebar-user" id="sidebar-user">
+      <div id="sidebar-avatar" class="sidebar-user-avatar"></div>
+      <div class="sidebar-user-info">
+        <div id="sidebar-username" class="sidebar-user-name"></div>
+        <div id="sidebar-pubkey" class="sidebar-user-key"></div>
       </div>
     </div>
-  </section>
+  </aside>
 
-  <section id="view-import" class="view">
-    <div class="view-center">
-      <h2 style="font-weight:700;margin-bottom:4px">Enter Recovery Phrase</h2>
-      <p class="hint">Type your 12-word recovery phrase below.</p>
-      <div id="import-words" class="import-grid"></div>
-      <div id="import-error" class="hint" style="color:var(--danger);display:none"></div>
-      <div class="btn-row">
-        <button id="btn-back-welcome" class="btn btn-ghost">Back</button>
-        <button id="btn-restore" class="btn btn-primary">Restore Identity</button>
+  <main id="main-content" class="main-content">
+    <div id="content-empty" class="content-empty">Select a room or create one</div>
+
+    <section id="view-room" class="content-view">
+      <div id="approval-overlay" class="approval-overlay" style="display:none">
+        <div class="spinner"></div>
+        <p style="font-weight:600;margin-top:6px;font-size:.85rem">Waiting for Approval</p>
+        <p class="hint" style="margin:2px 0 0">Room members are voting on your join request.</p>
+        <div style="display:flex;gap:6px;margin-top:10px">
+          <button id="btn-back-home-waiting" class="btn btn-ghost btn-sm">Back to Home</button>
+          <button id="btn-cancel-join" class="btn btn-ghost btn-sm">Cancel</button>
+        </div>
       </div>
-    </div>
-  </section>
-
-  <section id="view-home" class="view">
-    <div class="home-container">
-      <header class="home-header">
-        <div class="user-info">
-          <div id="home-avatar" class="user-avatar"></div>
-          <div class="user-meta">
-            <span id="home-username" class="username"></span>
-            <span id="home-pubkey" class="pubkey-short"></span>
+      <div style="display:flex;flex-direction:column;height:100%">
+        <header class="room-header">
+          <button id="btn-back-home" class="btn btn-icon" aria-label="Back to rooms">
+            <svg viewBox="0 0 24 24"><path d="M19 12H5m7 7-7-7 7-7"/></svg>
+          </button>
+          <div class="room-title-area">
+            <h2 id="room-name">Room</h2>
+            <span id="room-code" class="room-code" title="Click to copy"></span>
           </div>
+          <div class="room-header-actions">
+            <button id="btn-copy-code" class="btn btn-icon" aria-label="Copy invite link">
+              <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+            <button id="btn-members" class="btn btn-icon" aria-label="Members">
+              <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            </button>
+            <button id="btn-leave-room" class="btn btn-icon btn-danger" aria-label="Leave room">
+              <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+            </button>
+          </div>
+        </header>
+        <div id="room-status" class="room-status"></div>
+        <div id="active-proposals" class="proposals-area"></div>
+        <div id="message-area" class="message-area">
+          <div id="room-empty" class="msg-system">You're the first one here. Share the room code to invite people.</div>
         </div>
-        <button id="btn-settings" class="btn btn-icon" aria-label="Settings">
-          <svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.5a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-        </button>
-      </header>
-      <div class="home-actions">
-        <button id="btn-new-room" class="btn btn-primary">+ New Room</button>
-        <button id="btn-join-room" class="btn btn-secondary">Join Room</button>
-      </div>
-      <div class="room-list">
-        <h3>Your Rooms</h3>
-        <div id="room-list-items"></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="view-room" class="view" style="position:relative">
-    <div id="approval-overlay" class="approval-overlay" style="display:none">
-      <div class="spinner"></div>
-      <p style="font-weight:600;margin-top:8px">Waiting for Approval</p>
-      <p class="hint" style="margin:4px 0 0">Room members are voting on your join request.</p>
-      <div style="display:flex;gap:8px;margin-top:12px">
-        <button id="btn-back-home-waiting" class="btn btn-ghost btn-sm">Back to Home</button>
-        <button id="btn-cancel-join" class="btn btn-ghost btn-sm">Cancel</button>
-      </div>
-    </div>
-    <div class="room-container">
-      <header class="room-header">
-        <button id="btn-back-home" class="btn btn-icon" aria-label="Back to home">
-          <svg viewBox="0 0 24 24"><path d="M19 12H5m7 7-7-7 7-7"/></svg>
-        </button>
-        <div class="room-title-area">
-          <h2 id="room-name">Room</h2>
-          <span id="room-code" class="room-code" title="Click to copy"></span>
-        </div>
-        <div class="room-header-actions">
-          <button id="btn-copy-code" class="btn btn-icon" aria-label="Copy room code">
-            <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          </button>
-          <button id="btn-members" class="btn btn-icon" aria-label="Members">
-            <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          </button>
-          <button id="btn-leave-room" class="btn btn-icon btn-danger" aria-label="Leave room">
-            <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
-          </button>
-        </div>
-      </header>
-      <div id="room-status" class="room-status"></div>
-      <div id="active-proposals" class="proposals-area"></div>
-      <div id="message-area" class="message-area">
-        <div id="room-empty" class="msg-system">You're the first one here! Share the room code to invite people.</div>
-      </div>
-      <div class="message-input-area">
-        <textarea id="input-message" class="input textarea" placeholder="Send a message…" rows="1"></textarea>
-        <div class="input-actions">
-          <div class="input-hints">Markdown supported</div>
-          <div class="input-btns">
-            <button id="btn-propose" class="btn btn-ghost btn-sm">Propose</button>
-            <button id="btn-send" class="btn btn-primary btn-sm">Send</button>
+        <div class="message-input-area">
+          <textarea id="input-message" class="input textarea" placeholder="Send a message…" rows="1"></textarea>
+          <div class="input-actions">
+            <div class="input-hints">Markdown</div>
+            <div class="input-btns">
+              <button id="btn-propose" class="btn btn-ghost btn-sm">Propose</button>
+              <button id="btn-send" class="btn btn-primary btn-sm">Send</button>
+            </div>
           </div>
         </div>
       </div>
-    </div>
-    <div id="members-panel" class="members-panel">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
-        <h3>Members</h3>
-        <button id="btn-close-members" class="btn btn-icon btn-sm" aria-label="Close">
-          <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-        </button>
-      </div>
-      <div id="members-list"></div>
-    </div>
-  </section>
+    </section>
 
-  <section id="view-settings" class="view">
-    <div class="settings-container">
+    <section id="view-settings" class="settings-view">
       <header class="settings-header">
         <button id="btn-back-settings" class="btn btn-icon" aria-label="Back">
           <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
@@ -425,10 +352,25 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
           </div>
         </div>
         <div class="settings-section">
+          <h3>Appearance</h3>
+          <div class="form-group">
+            <label>Theme</label>
+            <div style="display:flex;gap:2px;background:var(--surface-2);padding:2px;border-radius:var(--radius);border:1px solid var(--border)">
+              <button id="btn-theme-dark" class="btn btn-ghost btn-sm active">Dark</button>
+              <button id="btn-theme-light" class="btn btn-ghost btn-sm">Light</button>
+              <button id="btn-theme-system" class="btn btn-ghost btn-sm">System</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Accent Color</label>
+            <div class="accent-picker" id="accent-picker"></div>
+          </div>
+        </div>
+        <div class="settings-section">
           <h3>Relays <span style="font-weight:400;color:var(--text-muted)">(optional)</span></h3>
           <p class="hint">Relays store messages when all peers are offline.</p>
           <div id="relay-list"></div>
-          <div class="input-row" style="margin-top:8px">
+          <div class="input-row" style="margin-top:6px">
             <input type="text" id="input-relay-url" class="input" placeholder="wss://relay.example.com">
             <button id="btn-add-relay" class="btn btn-secondary btn-sm">Add</button>
           </div>
@@ -437,140 +379,165 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
           </div>
         </div>
         <div class="settings-section">
-          <h3>Appearance</h3>
-          <div class="theme-toggle">
-            <button id="btn-theme-dark" class="btn btn-ghost btn-sm active">Dark</button>
-            <button id="btn-theme-light" class="btn btn-ghost btn-sm">Light</button>
-            <button id="btn-theme-system" class="btn btn-ghost btn-sm">System</button>
-          </div>
-        </div>
-        <div class="settings-section">
           <h3>P2P Signaling</h3>
-          <p class="hint" style="margin-bottom:12px">By default, fChat uses Trystero's curated relays: 57 Nostr relays (picks 5) and 4 WebTorrent trackers. Override to specify your own.</p>
-          
-          <details style="margin-top:8px">
-            <summary style="cursor:pointer;color:var(--text-secondary);font-size:.85rem;font-weight:600;margin-bottom:8px">Advanced</summary>
-            
-            <div style="margin-top:12px;padding:12px;background:var(--surface-2);border-radius:var(--radius);border:1px solid var(--border)">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-                <span style="font-size:.85rem">Override Nostr Relays</span>
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                  <input type="checkbox" id="toggle-nostr-override" style="width:16px;height:16px">
-                  <span id="nostr-override-status" style="font-size:.75rem;color:var(--text-muted)">Using defaults</span>
+          <p class="hint" style="margin-bottom:10px">By default, fChat uses Trystero's curated relays: 57 Nostr relays (picks 5) and 4 WebTorrent trackers.</p>
+          <details>
+            <summary style="cursor:pointer;color:var(--text-secondary);font-size:.8rem;font-weight:600;margin-bottom:6px">Advanced</summary>
+            <div style="margin-top:8px;padding:8px;background:var(--surface-2);border-radius:var(--radius);border:1px solid var(--border)">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+                <span style="font-size:.8rem">Override Nostr Relays</span>
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                  <input type="checkbox" id="toggle-nostr-override" style="width:14px;height:14px">
+                  <span id="nostr-override-status" style="font-size:.7rem;color:var(--text-muted)">Defaults</span>
                 </label>
               </div>
-              <button id="btn-manage-nostr" class="btn btn-ghost btn-sm" style="display:none;margin-top:4px">Manage Nostr Relays</button>
+              <button id="btn-manage-nostr" class="btn btn-ghost btn-sm" style="display:none">Manage</button>
             </div>
-            
-            <div style="margin-top:12px;padding:12px;background:var(--surface-2);border-radius:var(--radius);border:1px solid var(--border)">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-                <span style="font-size:.85rem">Override Torrent Trackers</span>
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-                  <input type="checkbox" id="toggle-torrent-override" style="width:16px;height:16px">
-                  <span id="torrent-override-status" style="font-size:.75rem;color:var(--text-muted)">Using defaults</span>
+            <div style="margin-top:8px;padding:8px;background:var(--surface-2);border-radius:var(--radius);border:1px solid var(--border)">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+                <span style="font-size:.8rem">Override Torrent Trackers</span>
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                  <input type="checkbox" id="toggle-torrent-override" style="width:14px;height:14px">
+                  <span id="torrent-override-status" style="font-size:.7rem;color:var(--text-muted)">Defaults</span>
                 </label>
               </div>
-              <button id="btn-manage-torrent" class="btn btn-ghost btn-sm" style="display:none;margin-top:4px">Manage Trackers</button>
+              <button id="btn-manage-torrent" class="btn btn-ghost btn-sm" style="display:none">Manage</button>
             </div>
           </details>
         </div>
         <div class="settings-section danger">
           <h3>Danger Zone</h3>
           <button id="btn-clear-data" class="btn btn-danger btn-sm">Clear All Data</button>
-          <p class="hint">This will permanently delete your identity and all messages.</p>
+          <p class="hint">Permanently delete your identity and all messages.</p>
         </div>
       </div>
-    </div>
-  </section>
-
-  <div id="modal-join" class="modal-overlay">
-    <div class="modal">
-      <h3>Join Room</h3>
-      <div class="form-group">
-        <label for="input-join-code">Room Code</label>
-        <input type="text" id="input-join-code" class="input input-code" placeholder="XXXX-XXXX-XX" maxlength="14" autocomplete="off">
-      </div>
-      <div class="btn-row" style="justify-content:flex-end">
-        <button id="btn-join-cancel" class="btn btn-ghost">Cancel</button>
-        <button id="btn-join-confirm" class="btn btn-primary" disabled>Join</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="modal-newroom" class="modal-overlay">
-    <div class="modal">
-      <h3>New Room</h3>
-      <div class="form-group">
-        <label for="input-room-name">Room Name</label>
-        <input type="text" id="input-room-name" class="input" placeholder="My Cool Room" maxlength="64" autocomplete="off">
-      </div>
-      <div class="btn-row" style="justify-content:flex-end">
-        <button id="btn-newroom-cancel" class="btn btn-ghost">Cancel</button>
-        <button id="btn-newroom-confirm" class="btn btn-primary" disabled>Create</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="modal-proposal" class="modal-overlay">
-    <div class="modal">
-      <h3>Create Proposal</h3>
-      <div class="form-group">
-        <label for="select-proposal-category">Category</label>
-        <select id="select-proposal-category" class="input">
-          <option value="settings">Settings</option>
-          <option value="membership">Membership</option>
-          <option value="moderation">Moderation</option>
-          <option value="governance">Governance</option>
-        </select>
-      </div>
-      <div id="proposal-form-fields" class="proposal-fields"></div>
-      <div class="form-group">
-        <label>Speed</label>
-        <div class="speed-toggle" id="speed-toggle">
-          <button class="btn btn-ghost btn-sm active" data-speed="standard">Standard (24h)</button>
-          <button class="btn btn-ghost btn-sm" data-speed="quick">Quick (1h)</button>
-        </div>
-      </div>
-      <div class="btn-row" style="justify-content:flex-end">
-        <button id="btn-proposal-cancel" class="btn btn-ghost">Cancel</button>
-        <button id="btn-proposal-submit" class="btn btn-primary">Submit</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="modal-confirm" class="modal-overlay">
-    <div class="modal">
-      <h3 id="confirm-title">Are you sure?</h3>
-      <p id="confirm-message" class="hint"></p>
-      <div class="btn-row" style="justify-content:flex-end">
-        <button id="btn-confirm-cancel" class="btn btn-ghost">Cancel</button>
-        <button id="btn-confirm-ok" class="btn btn-danger">Confirm</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="modal-p2p-manage" class="modal-overlay">
-    <div class="modal" style="max-width:480px">
-      <h3 id="p2p-manage-title">Manage Servers</h3>
-      <p class="hint" style="margin-bottom:12px">Add or remove server URLs. One per line or paste CSV.</p>
-      <div id="p2p-manage-list" style="max-height:200px;overflow-y:auto;margin-bottom:12px"></div>
-      <div class="input-row" style="margin-bottom:8px">
-        <input type="text" id="input-p2p-url" class="input" placeholder="wss://...">
-        <button id="btn-p2p-add" class="btn btn-secondary btn-sm">Add</button>
-      </div>
-      <div class="form-group">
-        <label style="font-size:.75rem;color:var(--text-muted)">Or import from CSV/text:</label>
-        <textarea id="input-p2p-csv" class="input textarea" placeholder="wss://relay1.example.com&#10;wss://relay2.example.com" style="min-height:60px;font-size:.8rem;font-family:var(--mono)"></textarea>
-      </div>
-      <div class="btn-row" style="justify-content:flex-end">
-        <button id="btn-p2p-cancel" class="btn btn-ghost">Cancel</button>
-        <button id="btn-p2p-save" class="btn btn-primary">Save</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="toasts" class="toast-container"></div>
+    </section>
+  </main>
 </div>
+
+<div id="overlay-welcome" class="overlay-view active">
+  <div class="overlay-brand">
+    <div class="overlay-brand-icon">💬</div>
+    <h1 class="overlay-logo">fChat</h1>
+  </div>
+  <p class="overlay-tagline">Decentralized. Democratic. Yours.</p>
+  <div class="form-group">
+    <label for="input-username">What should we call you?</label>
+    <input type="text" id="input-username" class="input" placeholder="Your name" maxlength="32" autocomplete="off" autofocus>
+  </div>
+  <button id="btn-get-started" class="btn btn-primary btn-block" disabled>Get Started</button>
+  <p class="divider-text">or</p>
+  <button id="btn-show-import" class="btn btn-ghost btn-block">Already have an identity?</button>
+</div>
+
+<div id="overlay-recovery" class="overlay-view">
+  <h2 style="font-weight:700;margin-bottom:4px;font-size:.95rem">Your Recovery Phrase</h2>
+  <p class="hint">Save these 12 words somewhere safe. You'll need them to recover your identity on other devices.</p>
+  <div id="recovery-words" class="recovery-grid"></div>
+  <div class="btn-row">
+    <button id="btn-saved-phrase" class="btn btn-primary" style="flex:2">I've Saved It</button>
+    <button id="btn-copy-phrase" class="btn btn-secondary" style="flex:1">Copy</button>
+  </div>
+</div>
+
+<div id="overlay-import" class="overlay-view">
+  <h2 style="font-weight:700;margin-bottom:4px;font-size:.95rem">Enter Recovery Phrase</h2>
+  <p class="hint">Type your 12-word recovery phrase below.</p>
+  <div id="import-words" class="import-grid"></div>
+  <div id="import-error" class="hint" style="color:var(--danger);display:none"></div>
+  <div class="btn-row">
+    <button id="btn-back-welcome" class="btn btn-ghost">Back</button>
+    <button id="btn-restore" class="btn btn-primary">Restore Identity</button>
+  </div>
+</div>
+
+<div id="modal-join" class="modal-overlay">
+  <div class="modal">
+    <h3>Join Room</h3>
+    <div class="form-group">
+      <label for="input-join-code">Room Code</label>
+      <input type="text" id="input-join-code" class="input input-code" placeholder="XXXX-XXXX-XX" maxlength="14" autocomplete="off">
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button id="btn-join-cancel" class="btn btn-ghost">Cancel</button>
+      <button id="btn-join-confirm" class="btn btn-primary" disabled>Join</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-newroom" class="modal-overlay">
+  <div class="modal">
+    <h3>New Room</h3>
+    <div class="form-group">
+      <label for="input-room-name">Room Name</label>
+      <input type="text" id="input-room-name" class="input" placeholder="My Cool Room" maxlength="64" autocomplete="off">
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button id="btn-newroom-cancel" class="btn btn-ghost">Cancel</button>
+      <button id="btn-newroom-confirm" class="btn btn-primary" disabled>Create</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-proposal" class="modal-overlay">
+  <div class="modal">
+    <h3>Create Proposal</h3>
+    <div class="form-group">
+      <label for="select-proposal-category">Category</label>
+      <select id="select-proposal-category" class="input">
+        <option value="settings">Settings</option>
+        <option value="membership">Membership</option>
+        <option value="moderation">Moderation</option>
+        <option value="governance">Governance</option>
+      </select>
+    </div>
+    <div id="proposal-form-fields" class="proposal-fields"></div>
+    <div class="form-group">
+      <label>Speed</label>
+      <div class="speed-toggle" id="speed-toggle">
+        <button class="btn btn-ghost btn-sm active" data-speed="standard">Standard (24h)</button>
+        <button class="btn btn-ghost btn-sm" data-speed="quick">Quick (1h)</button>
+      </div>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button id="btn-proposal-cancel" class="btn btn-ghost">Cancel</button>
+      <button id="btn-proposal-submit" class="btn btn-primary">Submit</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-confirm" class="modal-overlay">
+  <div class="modal">
+    <h3 id="confirm-title">Are you sure?</h3>
+    <p id="confirm-message" class="hint"></p>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button id="btn-confirm-cancel" class="btn btn-ghost">Cancel</button>
+      <button id="btn-confirm-ok" class="btn btn-danger">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-p2p-manage" class="modal-overlay">
+  <div class="modal" style="max-width:440px">
+    <h3 id="p2p-manage-title">Manage Servers</h3>
+    <p class="hint" style="margin-bottom:10px">Add or remove server URLs. One per line or paste CSV.</p>
+    <div id="p2p-manage-list" style="max-height:180px;overflow-y:auto;margin-bottom:10px"></div>
+    <div class="input-row" style="margin-bottom:6px">
+      <input type="text" id="input-p2p-url" class="input" placeholder="wss://...">
+      <button id="btn-p2p-add" class="btn btn-secondary btn-sm">Add</button>
+    </div>
+    <div class="form-group">
+      <label style="font-size:.65rem;color:var(--text-muted)">Or import from CSV/text:</label>
+      <textarea id="input-p2p-csv" class="input textarea" placeholder="wss://relay1.example.com&#10;wss://relay2.example.com" style="min-height:50px;font-size:.75rem;font-family:var(--mono)"></textarea>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button id="btn-p2p-cancel" class="btn btn-ghost">Cancel</button>
+      <button id="btn-p2p-save" class="btn btn-primary">Save</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" class="toast-container"></div>
 
 <script type="importmap">
 {

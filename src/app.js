@@ -1,6 +1,6 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, formatUserDisplay, sha256 } from './utils.js'
-import { showView, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderHome, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, autoResizeTextarea, setTheme, confirm, initConfirmHandler } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride } from './identity.js'
+import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler } from './ui.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor } from './identity.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
 import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig } from './room.js'
@@ -52,13 +52,18 @@ async function boot() {
 
   const theme = localStorage.getItem('fchat_theme') || 'system'
   setTheme(theme)
+  
+  const accent = getAccentColor()
+  applyAccentColor(accent)
 
   const identity = await loadIdentity()
   if (identity) {
     await syncRoomsFromIndexedDB()
-    showHome()
+    renderSidebar(identity, getRooms())
+    showView('room')
+    showOverlay(null)
   } else {
-    showView('welcome')
+    showOverlay('welcome')
   }
 
   wireEvents()
@@ -68,9 +73,10 @@ async function boot() {
 function showHome() {
   const identity = getIdentity()
   if (!identity) return
-  const rooms = getRooms()
-  renderHome(identity, rooms)
-  showView('home')
+  renderSidebar(identity, getRooms())
+  showView('room')
+  currentRoomCode = null
+  currentRoomConfig = null
 }
 
 function syncRoomNameToRoomList(code, name) {
@@ -142,6 +148,7 @@ async function enterRoom(code) {
   renderActiveProposals()
 
   addRoom(currentRoomCode, roomName, wasApproved ? 'active' : 'pending')
+  renderSidebar(getIdentity(), getRooms())
   updateRoomLastSeen(currentRoomCode)
   knownPeers.clear()
   peerPubkeys.clear()
@@ -176,6 +183,8 @@ async function enterRoom(code) {
   }
 
   showView('room')
+  $('#sidebar')?.classList.remove('mobile-open')
+  $$('.sidebar-room').forEach(el => el.classList.toggle('active', el.dataset.roomCode === currentRoomCode))
   if (wasApproved) $('#input-message')?.focus()
 }
 
@@ -279,15 +288,6 @@ async function filterValidVotes(votes) {
     }
   }
   return valid
-}
-
-async function isValidConfigUpdate(config, peerId) {
-  const senderPubkey = peerPubkeys.get(peerId)
-  if (!senderPubkey) return false
-  const allowList = currentRoomConfig?.allow_list || []
-  if (!allowList.includes(senderPubkey) && senderPubkey !== currentRoomConfig?.creator) return false
-  if (config.creator && config.creator !== currentRoomConfig?.creator) return false
-  return true
 }
 
 async function handlePeerJoin(peerId) {
@@ -560,12 +560,8 @@ async function handlePeerMessage(data, peerId) {
       }
     }
     if (data.config) {
-      if (await isValidConfigUpdate(data.config, peerId)) {
-        currentRoomConfig = { ...getDefaultConfig(), ...data.config }
-        await updateConfig(currentRoomCode, currentRoomConfig)
-        renderRoomHeader({ code: currentRoomCode, name: currentRoomConfig.name })
-        refreshRoomStatus()
-      }
+      // Config changes must come via config_update with proposal validation
+      // Sync only provides messages and proposals, not config changes
     }
     if (data.rooms && Array.isArray(data.rooms)) {
       for (const room of data.rooms) {
@@ -677,7 +673,7 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'config_update') {
-    if (!data.proposal || !data.config) return
+    if (!data.proposal) return
     const proposal = data.proposal
     
     if (!await isValidProposal(proposal)) return
@@ -698,19 +694,66 @@ async function handlePeerMessage(data, peerId) {
     const result = tallyVotes(proposal, memberCount)
     if (!result.passed) return
     
-    const allowedFields = ['name', 'encrypted', 'vote_threshold', 'standard_expiry_ms', 'quick_expiry_ms', 'invite_only', 'ban_list', 'allow_list', 'muted_list', 'moderators']
-    const filtered = {}
-    for (const key of allowedFields) {
-      const value = data.config[key]
-      if (value !== undefined && value !== null) {
-        if (key === 'name' && value === '' && currentRoomConfig?.name) {
-          continue
-        }
-        filtered[key] = value
+    const { action, payload } = proposal
+    let configChanges = {}
+    
+    switch (action) {
+      case 'change_name':
+        configChanges.name = payload.name
+        break
+      case 'change_threshold':
+        configChanges.vote_threshold = payload.threshold
+        break
+      case 'toggle_encryption':
+        configChanges.encrypted = payload.enable
+        break
+      case 'ban': {
+        const banList = [...(currentRoomConfig?.ban_list || [])]
+        if (!banList.includes(payload.pubkey)) banList.push(payload.pubkey)
+        configChanges.ban_list = banList
+        break
       }
+      case 'join': {
+        const allowList = [...(currentRoomConfig?.allow_list || [])]
+        if (!allowList.includes(payload.pubkey)) allowList.push(payload.pubkey)
+        configChanges.allow_list = allowList
+        break
+      }
+      case 'kick': {
+        const allowList = [...(currentRoomConfig?.allow_list || [])]
+        configChanges.allow_list = allowList.filter(pk => pk !== payload.pubkey)
+        break
+      }
+      case 'mute': {
+        const mutedList = [...(currentRoomConfig?.muted_list || [])]
+        if (!mutedList.includes(payload.pubkey)) mutedList.push(payload.pubkey)
+        configChanges.muted_list = mutedList
+        break
+      }
+      case 'unmute': {
+        const mutedList = [...(currentRoomConfig?.muted_list || [])]
+        configChanges.muted_list = mutedList.filter(pk => pk !== payload.pubkey)
+        break
+      }
+      case 'delete_message': {
+        const db = await import('./storage.js')
+        const msgs = await db.getMessages(currentRoomCode)
+        const targetMsg = msgs.find(m => m.id === payload.message_id)
+        if (targetMsg) {
+          const tombstone = { ...targetMsg, content: { text: '[message deleted]', event: 'deleted' }, _deleted: true }
+          await db.saveMessage(currentRoomCode, tombstone)
+          await refreshMessageList()
+        }
+        break
+      }
+      default:
+        return
     }
-    currentRoomConfig = { ...currentRoomConfig, ...filtered }
-    await updateConfig(currentRoomCode, filtered)
+    
+    if (Object.keys(configChanges).length === 0 && action !== 'delete_message') return
+    
+    currentRoomConfig = { ...currentRoomConfig, ...configChanges }
+    await updateConfig(currentRoomCode, configChanges)
     renderRoomHeader({ code: currentRoomCode, name: currentRoomConfig.name })
     syncRoomNameToRoomList(currentRoomCode, currentRoomConfig.name)
     refreshRoomStatus()
@@ -831,7 +874,7 @@ async function wireEvents() {
       const identity = await createIdentity(pendingUsername)
       pendingMnemonic = identity.mnemonic
       renderRecoveryPhrase(pendingMnemonic)
-      showView('recovery')
+      showOverlay('recovery')
     } catch (e) {
       toast('Failed to create identity: ' + e.message, 'error')
     }
@@ -839,7 +882,7 @@ async function wireEvents() {
 
   $('#btn-show-import')?.addEventListener('click', () => {
     renderImportGrid()
-    showView('import')
+    showOverlay('import')
     setTimeout(() => $('.import-word-input')?.focus(), 100)
   })
 
@@ -881,11 +924,12 @@ async function wireEvents() {
     }
   })
 
-  $('#btn-back-welcome')?.addEventListener('click', () => showView('welcome'))
+  $('#btn-back-welcome')?.addEventListener('click', () => showOverlay('welcome'))
 
   $('#btn-saved-phrase')?.addEventListener('click', () => {
     pendingMnemonic = null
-    showHome()
+    renderSidebar(getIdentity(), getRooms())
+    hideOverlay()
   })
 
   $('#btn-copy-phrase')?.addEventListener('click', () => {
@@ -954,7 +998,7 @@ async function wireEvents() {
   const roomList = $('#room-list-items')
   if (roomList) {
     roomList.addEventListener('click', async (e) => {
-      const leaveBtn = e.target.closest('.room-leave-btn')
+      const leaveBtn = e.target.closest('.sidebar-room-leave')
       if (leaveBtn) {
         e.stopPropagation()
         e.preventDefault()
@@ -967,19 +1011,21 @@ async function wireEvents() {
             : 'You will be removed from this room and will need to request to join again.'
           const ok = await confirm('Leave room?', msg)
           if (!ok) return
-          // If currently in this room, leave it first
           if (currentRoomCode === code) {
             if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
             await leaveRoom()
           }
           await removeRoom(code)
           const identity = getIdentity()
-          if (identity) renderHome(identity, getRooms())
+          if (identity) renderSidebar(identity, getRooms())
         }
         return
       }
-      const card = e.target.closest('.room-card')
-      if (card && card.dataset.roomCode) enterRoom(card.dataset.roomCode)
+      const roomEl = e.target.closest('.sidebar-room')
+      if (roomEl && roomEl.dataset.roomCode) {
+        enterRoom(roomEl.dataset.roomCode)
+        $('#sidebar')?.classList.remove('mobile-open')
+      }
     })
   }
 
@@ -1173,8 +1219,16 @@ async function wireEvents() {
     }
   })
 
-  $('#btn-back-home')?.addEventListener('click', () => showHome())
-  $('#btn-back-settings')?.addEventListener('click', () => showHome())
+  $('#btn-back-home')?.addEventListener('click', () => {
+    if (window.innerWidth <= 768) {
+      $('#sidebar')?.classList.add('mobile-open')
+    } else {
+      showHome()
+    }
+  })
+  $('#btn-back-settings')?.addEventListener('click', () => {
+    showView('room')
+  })
 
   $('#btn-update-username')?.addEventListener('click', async () => {
     const name = $('#settings-username').value.trim()
@@ -1342,18 +1396,38 @@ async function wireEvents() {
   
   $('#btn-p2p-cancel')?.addEventListener('click', () => hideModal('modal-p2p-manage'))
   
-  $('#btn-settings')?.addEventListener('click', () => {
+  function openSettings() {
     const identity = getIdentity()
     if (identity) $('#settings-username').value = identity.username
     renderRelays(getRelays(currentRoomCode || ''))
     renderSettingsRecovery([], false)
     renderP2PToggles()
+    renderAccentPicker(getAccentColor())
     showView('settings')
-  })
+    $('#sidebar')?.classList.remove('mobile-open')
+  }
+  
+  $('#sidebar-user')?.addEventListener('click', openSettings)
 
   $('#btn-theme-dark')?.addEventListener('click', () => setTheme('dark'))
   $('#btn-theme-light')?.addEventListener('click', () => setTheme('light'))
   $('#btn-theme-system')?.addEventListener('click', () => setTheme('system'))
+  
+  on('.accent-swatch', 'click', (e, el) => {
+    const color = el.dataset.accent
+    if (color) {
+      setAccentColor(color)
+      applyAccentColor(color)
+      renderAccentPicker(color)
+    }
+  })
+  
+  $('#input-accent-custom')?.addEventListener('change', (e) => {
+    const color = e.target.value
+    setAccentColor(color)
+    applyAccentColor(color)
+    renderAccentPicker(color)
+  })
 
   $('#btn-clear-data')?.addEventListener('click', async () => {
     const ok = await confirm('Clear All Data?', 'This will permanently delete your identity and all messages. This cannot be undone.')
@@ -1635,40 +1709,10 @@ async function applyProposal(proposal) {
       break
     }
   }
-  const configChanges = {}
-  switch (action) {
-    case 'change_name':
-      configChanges.name = payload.name
-      break
-    case 'change_threshold':
-      configChanges.vote_threshold = payload.threshold
-      break
-    case 'toggle_encryption':
-      configChanges.encrypted = payload.enable
-      break
-    case 'ban':
-      configChanges.ban_list = currentRoomConfig.ban_list
-      break
-    case 'join':
-      configChanges.allow_list = currentRoomConfig.allow_list
-      break
-    case 'kick':
-      configChanges.allow_list = currentRoomConfig.allow_list
-      break
-    case 'mute':
-      configChanges.muted_list = currentRoomConfig.muted_list
-      break
-    case 'unmute':
-      configChanges.muted_list = currentRoomConfig.muted_list
-      break
-  }
   broadcast({
     type: 'config_update',
     roomCode: currentRoomCode,
-    proposal,
-    config: configChanges,
-    sig: await identitySign(JSON.stringify({ proposalId: proposal.id, config: configChanges })),
-    author: getIdentity()?.pubkey
+    proposal
   })
   refreshRoomStatus()
 }
