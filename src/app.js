@@ -5,7 +5,7 @@ import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
 import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig } from './room.js'
 import { createProposal, tallyVotes } from './voting.js'
-import { saveMessage, saveMessages, addVoteRecord, hasVoted } from './storage.js'
+import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 
 let currentRoomCode = null
@@ -117,6 +117,8 @@ async function enterRoom(code) {
   // Sync config name to room list
   if (config.name) syncRoomNameToRoomList(currentRoomCode, config.name)
 
+  pendingProposals = await getActiveProposals(currentRoomCode)
+
   const identity = getIdentity()
   const wasApproved = (currentRoomConfig.allow_list || []).includes(identity.pubkey) || currentRoomConfig.creator === identity.pubkey
   isApproved = wasApproved
@@ -136,6 +138,8 @@ async function enterRoom(code) {
     ...m,
     _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
   })), identity)
+
+  renderActiveProposals()
 
   addRoom(currentRoomCode, roomName, wasApproved ? 'active' : 'pending')
   updateRoomLastSeen(currentRoomCode)
@@ -525,6 +529,7 @@ async function handlePeerMessage(data, peerId) {
               p.votes = await filterValidVotes(p.votes)
             }
             pendingProposals.push(p)
+            if (currentRoomCode) await saveProposal(currentRoomCode, p)
           }
         }
       }
@@ -574,6 +579,7 @@ async function handlePeerMessage(data, peerId) {
               p.votes = await filterValidVotes(p.votes)
             }
             pendingProposals.push(p)
+            if (currentRoomCode) await saveProposal(currentRoomCode, p)
           }
         }
       }
@@ -612,7 +618,9 @@ async function handlePeerMessage(data, peerId) {
 
   if (data.type === 'proposal') {
     if (!await isValidProposal(data)) return
+    if (pendingProposals.find(p => p.id === data.id)) return
     pendingProposals.push(data)
+    if (currentRoomCode) await saveProposal(currentRoomCode, data)
     toast('New proposal: ' + (data.summary || 'Vote requested'), 'info')
     renderActiveProposals()
   }
@@ -633,6 +641,7 @@ async function handlePeerMessage(data, peerId) {
         proposal.votes.push(data)
         addVoteRecord(currentRoomCode, data.proposalId, data.voter)
       }
+      if (currentRoomCode) await saveProposal(currentRoomCode, proposal)
       renderActiveProposals()
         const result = tallyVotes(proposal, getApprovedMemberCount())
         if (result.passed) {
@@ -1508,6 +1517,7 @@ async function handleVote(proposalId, approve) {
     proposal.votes.push(vote)
     addVoteRecord(currentRoomCode, proposalId, identity.pubkey)
   }
+  if (currentRoomCode) await saveProposal(currentRoomCode, proposal)
   renderActiveProposals()
 
   const result = tallyVotes(proposal, getApprovedMemberCount())
