@@ -73,6 +73,12 @@ export function generateRoomCode() {
   return code
 }
 
+export function secureRandomBytes(n) {
+  const buf = new Uint8Array(n)
+  crypto.getRandomValues(buf)
+  return buf
+}
+
 export function escapeHtml(s) {
   const d = document.createElement('div')
   d.textContent = s

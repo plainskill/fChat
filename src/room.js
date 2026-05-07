@@ -1,6 +1,14 @@
-import { sha256 } from './utils.js'
+import { sha256, secureRandomBytes } from './utils.js'
 import { sign as cryptoSign, getPrivateKey, getIdentity } from './identity.js'
 import { saveMessage, getMessages, saveConfig, getConfig, saveMessages } from './storage.js'
+
+const IMMUTABLE_FIELDS = new Set(['creator'])
+
+const CONFIG_MERGE_WHITELIST = new Set([
+  'name', 'encrypted', 'vote_threshold', 'standard_expiry_ms', 'quick_expiry_ms',
+  'max_msg_length', 'proposal_cooldown', 'max_proposals', 'ban_list', 'muted_list',
+  'proposal_ban_list', 'allow_list', 'message_rate_limit'
+])
 
 const DEFAULT_CONFIG = {
   name: '',
@@ -14,16 +22,31 @@ const DEFAULT_CONFIG = {
   invite_only: false,
   ban_list: [],
   muted_list: [],
+  proposal_ban_list: [],
   moderators: [],
   allow_list: [],
   creator: '',
   message_rate_limit: { count: 10, window_ms: 10000 }
 }
 
-let lastMessageId = '0'
+const lastMessageIds = new Map()
 const recentMessages = []
+const knownMessageIds = new Map()
 
 export function getDefaultConfig() { return { ...DEFAULT_CONFIG } }
+export function getConfigMergeWhitelist() { return CONFIG_MERGE_WHITELIST }
+
+export function getLastMessageId(roomCode) { return lastMessageIds.get(roomCode) || '0' }
+export function setLastMessageId(roomCode, id) { lastMessageIds.set(roomCode, id) }
+
+export function registerMessageId(roomCode, msgId) {
+  if (!knownMessageIds.has(roomCode)) knownMessageIds.set(roomCode, new Set())
+  knownMessageIds.get(roomCode).add(msgId)
+}
+
+export function isKnownMessageId(roomCode, msgId) {
+  return knownMessageIds.get(roomCode)?.has(msgId) || false
+}
 
 function checkRateLimit(config) {
   const limit = config.message_rate_limit || { count: 10, window_ms: 10000 }
@@ -41,11 +64,12 @@ export async function createChatMessage(roomCode, text) {
   if (text.length > config.max_msg_length) throw new Error('Message too long (max ' + config.max_msg_length + ' chars)')
   checkRateLimit(config)
 
+  const lastId = getLastMessageId(roomCode)
   const ts = Date.now()
   const msg = {
     type: 'chat',
     id: '',
-    prev: lastMessageId,
+    prev: lastId,
     author: identity.pubkey,
     username: identity.username,
     ts,
@@ -53,26 +77,30 @@ export async function createChatMessage(roomCode, text) {
     sig: ''
   }
 
-  msg.id = await sha256(lastMessageId + identity.pubkey + ts + text)
+  msg.id = await sha256(lastId + identity.pubkey + ts + text)
   msg.sig = await signMessage(msg)
-  lastMessageId = msg.id
+  setLastMessageId(roomCode, msg.id)
+  registerMessageId(roomCode, msg.id)
   recentMessages.push(msg.ts)
   await saveMessage(roomCode, msg)
   return msg
 }
 
 export async function createSystemMessage(roomCode, event, data = {}) {
-  const id = await sha256('system' + Date.now() + Math.random())
+  const lastId = getLastMessageId(roomCode)
+  const id = await sha256('system' + Date.now() + Array.from(secureRandomBytes(16)).map(b => b.toString(16).padStart(2, '0')).join(''))
   const msg = {
     type: 'system',
     id,
-    prev: lastMessageId,
+    prev: lastId,
     author: 'system',
     ts: Date.now(),
     content: { event, ...data },
-    sig: ''
+    sig: '',
+    _trusted: false
   }
-  lastMessageId = id
+  setLastMessageId(roomCode, id)
+  registerMessageId(roomCode, id)
   await saveMessage(roomCode, msg)
   return msg
 }
@@ -87,7 +115,11 @@ async function signMessage(msg) {
 
 export async function loadMessages(roomCode) {
   const msgs = await getMessages(roomCode)
-  if (msgs.length > 0) lastMessageId = msgs[msgs.length - 1].id
+  if (msgs.length > 0) {
+    setLastMessageId(roomCode, msgs[msgs.length - 1].id)
+    if (!knownMessageIds.has(roomCode)) knownMessageIds.set(roomCode, new Set())
+    for (const m of msgs) knownMessageIds.get(roomCode).add(m.id)
+  }
   return msgs
 }
 
@@ -95,9 +127,10 @@ export async function loadConfig(roomCode) {
   return getConfig(roomCode)
 }
 
-export async function updateConfig(roomCode, changes) {
+export async function updateConfig(roomCode, changes, _authSource) {
   const config = await getConfig(roomCode) || getDefaultConfig()
   for (const [key, value] of Object.entries(changes)) {
+    if (IMMUTABLE_FIELDS.has(key)) continue
     if (value !== undefined && value !== null && value !== '') {
       config[key] = value
     }
@@ -110,6 +143,3 @@ export async function getMessagesSince(roomCode, sinceTs) {
   const msgs = await getMessages(roomCode, sinceTs)
   return msgs
 }
-
-export function getLastMessageId() { return lastMessageId }
-export function setLastMessageId(id) { lastMessageId = id }

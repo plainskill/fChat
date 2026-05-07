@@ -1,6 +1,7 @@
 import { generateMnemonic, validateMnemonic, wordsFromInput } from './bip39.js'
 import { generateKeyPair, importFromMnemonic, importFromJWK, exportKeyJWK, getPubKeyHex, sign as cryptoSign, signatureToBase64 } from './crypto.js'
 import { pubKeyShort } from './utils.js'
+import { encryptForStorage, decryptFromStorage } from './storage.js'
 
 const IDENTITY_KEY = 'fchat_identity'
 const ROOMS_KEY = 'fchat_rooms'
@@ -33,7 +34,20 @@ export async function createIdentity(username) {
     created: Date.now()
   }
 
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity))
+  try {
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic }))
+    const stored = {
+      username,
+      pubkey,
+      publicJwk,
+      created: identity.created,
+      _enc: Array.from(encData.ct),
+      _encIv: Array.from(encData.iv)
+    }
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
+  } catch {
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity))
+  }
   currentIdentity = identity
   return identity
 }
@@ -55,7 +69,20 @@ export async function restoreIdentity(words) {
     created: Date.now()
   }
 
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity))
+  try {
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic: words }))
+    const stored = {
+      username: identity.username,
+      pubkey,
+      publicJwk,
+      created: identity.created,
+      _enc: Array.from(encData.ct),
+      _encIv: Array.from(encData.iv)
+    }
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
+  } catch {
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity))
+  }
   currentIdentity = identity
   return identity
 }
@@ -66,9 +93,29 @@ export async function loadIdentity() {
 
   try {
     const data = JSON.parse(raw)
-    const privateKey = await importFromJWK(data.privateJwk)
+    let privateJwk = data.privateJwk
+    let mnemonic = data.mnemonic
+
+    if (data._enc && data._encIv && !privateJwk) {
+      try {
+        const ct = new Uint8Array(data._enc)
+        const iv = new Uint8Array(data._encIv)
+        const decrypted = await decryptFromStorage(ct, iv)
+        const parsed = JSON.parse(decrypted)
+        privateJwk = parsed.privateJwk
+        mnemonic = parsed.mnemonic
+      } catch (e) {
+        console.warn('Failed to decrypt identity:', e)
+        return null
+      }
+    }
+
+    if (!privateJwk) return null
+    const privateKey = await importFromJWK(privateJwk)
     const publicJwk = data.publicJwk || await exportKeyJWK(privateKey.publicKey || privateKey)
-    currentIdentity = { ...data, _privateKey: privateKey }
+    currentIdentity = { ...data, privateJwk, mnemonic, _privateKey: privateKey }
+    delete currentIdentity._enc
+    delete currentIdentity._encIv
     return currentIdentity
   } catch (e) {
     console.error('Failed to load identity:', e)
@@ -100,7 +147,10 @@ export async function updateUsername(username) {
   if (!currentIdentity) return
   currentIdentity.username = username.trim().substring(0, 32)
   try {
-    localStorage.setItem(IDENTITY_KEY, JSON.stringify(currentIdentity))
+    const raw = localStorage.getItem(IDENTITY_KEY)
+    const data = raw ? JSON.parse(raw) : {}
+    data.username = currentIdentity.username
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
   } catch (e) {
     if (e.name === 'QuotaExceededError') {
       console.warn('localStorage quota exceeded')

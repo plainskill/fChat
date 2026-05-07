@@ -1,5 +1,7 @@
 const DB_NAME_PREFIX = 'fchat_'
 const DB_VERSION = 2
+const IDENTITY_DB = 'fchat_identity_store'
+const IDENTITY_STORE = 'keystore'
 
 function openDB(roomCode) {
   const name = DB_NAME_PREFIX + roomCode.toLowerCase()
@@ -25,7 +27,9 @@ function openDB(roomCode) {
       }
       
       if (oldVersion < 2) {
-        // Future migration: add new stores or indexes here
+        if (!db.objectStoreNames.contains('resolved_proposals')) {
+          db.createObjectStore('resolved_proposals', { keyPath: 'id' })
+        }
       }
     }
     req.onsuccess = () => resolve(req.result)
@@ -170,4 +174,109 @@ export async function addVoteRecord(roomCode, proposalId, voter) {
 export function hasVoted(roomCode, proposalId, voter) {
   const records = getVoteRecords(roomCode)
   return records.includes(proposalId + ':' + voter)
+}
+
+export async function getIdentityEncryptionKey() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDENTITY_DB, 1)
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result
+      if (!db.objectStoreNames.contains(IDENTITY_STORE)) {
+        db.createObjectStore(IDENTITY_STORE)
+      }
+    }
+    req.onsuccess = async () => {
+      const db = req.result
+      try {
+        const tx = db.transaction(IDENTITY_STORE, 'readonly')
+        const store = tx.objectStore(IDENTITY_STORE)
+        const getReq = store.get('encKey')
+        getReq.onsuccess = async () => {
+          if (getReq.result) {
+            resolve(getReq.result)
+          } else {
+            const key = await crypto.subtle.generateKey(
+              { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+            )
+            const tx2 = db.transaction(IDENTITY_STORE, 'readwrite')
+            const store2 = tx2.objectStore(IDENTITY_STORE)
+            store2.put(key, 'encKey')
+            tx2.oncomplete = () => resolve(key)
+            tx2.onerror = () => reject(tx2.error)
+          }
+        }
+        getReq.onerror = () => reject(getReq.error)
+      } catch (e) { reject(e) }
+    }
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function encryptForStorage(plaintext) {
+  const key = await getIdentityEncryptionKey()
+  const iv = new Uint8Array(12)
+  crypto.getRandomValues(iv)
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext)
+  )
+  return { ct: new Uint8Array(ct), iv }
+}
+
+export async function decryptFromStorage(ct, iv) {
+  const key = await getIdentityEncryptionKey()
+  const pt = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv }, key, ct
+  )
+  return new TextDecoder().decode(pt)
+}
+
+export async function getResolvedProposalIds(roomCode) {
+  const db = await openDB(roomCode)
+  return new Promise((resolve, reject) => {
+    if (!db.objectStoreNames.contains('resolved_proposals')) {
+      resolve(new Set())
+      return
+    }
+    const tx = db.transaction('resolved_proposals', 'readonly')
+    const store = tx.objectStore('resolved_proposals')
+    const req = store.getAll()
+    req.onsuccess = () => {
+      const ids = new Set((req.result || []).map(r => r.id))
+      resolve(ids)
+    }
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function saveResolvedProposalId(roomCode, proposalId) {
+  const db = await openDB(roomCode)
+  if (!db.objectStoreNames.contains('resolved_proposals')) {
+    const version = DB_VERSION + 1
+    db.close()
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME_PREFIX + roomCode.toLowerCase(), version)
+      req.onupgradeneeded = (e) => {
+        const db2 = e.target.result
+        if (!db2.objectStoreNames.contains('resolved_proposals')) {
+          db2.createObjectStore('resolved_proposals', { keyPath: 'id' })
+        }
+      }
+      req.onsuccess = () => {
+        const db2 = req.result
+        const tx = db2.transaction('resolved_proposals', 'readwrite')
+        const store = tx.objectStore('resolved_proposals')
+        store.put({ id: proposalId, resolvedAt: Date.now() })
+        tx.oncomplete = () => { db2.close(); resolve() }
+        tx.onerror = () => { db2.close(); reject(tx.error) }
+      }
+      req.onerror = () => reject(req.error)
+    })
+  }
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('resolved_proposals', 'readwrite')
+    const store = tx.objectStore('resolved_proposals')
+    store.put({ id: proposalId, resolvedAt: Date.now() })
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
 }

@@ -29,7 +29,7 @@ export async function createProposal(roomCode, category, action, payload, speed 
     summary: formatProposalSummary(category, action, payload)
   }
 
-  const sig = await identitySign(JSON.stringify({ id, author: identity.pubkey, action, category, created: proposal.created }))
+  const sig = await identitySign(JSON.stringify({ id, author: identity.pubkey, action, category, payload, threshold: proposal.threshold, expires: proposal.expires, speed, created: proposal.created }))
   proposal.sig = sig
 
   await saveProposal(roomCode, proposal)
@@ -43,7 +43,7 @@ export function tallyVotes(proposal, memberCount) {
   const noVotes = votes.length - yesVotes
   const totalVotes = votes.length
   const quorum = memberCount <= 1 ? 1 : Math.max(2, Math.ceil(memberCount * 0.25))
-  const threshold = proposal.threshold || 0.51
+  const threshold = Math.max(0.5, proposal.threshold || 0.51)
 
   if (totalVotes < quorum) return { passed: false, failed: false, reason: 'quorum', yesVotes, noVotes, totalVotes, memberCount }
 
@@ -64,7 +64,10 @@ export function tallyVotes(proposal, memberCount) {
 }
 
 function formatProposalSummary(category, action, payload) {
-  const memberName = payload.username || (payload.pubkey ? pubKeyShort(payload.pubkey) : 'member')
+  const shortKey = payload.pubkey ? payload.pubkey.slice(2, 6) : ''
+  const memberName = payload.pubkey
+    ? (payload.username ? `${payload.username} (@${shortKey})` : `@${shortKey}…`)
+    : 'member'
   switch (action) {
     case 'change_name': return `Change room name to "${payload.name || '?'}"`
     case 'join': return `Allow ${memberName} to join the room`
@@ -72,6 +75,10 @@ function formatProposalSummary(category, action, payload) {
     case 'ban': return `Ban ${memberName}`
     case 'mute': return `Mute ${memberName}`
     case 'unmute': return `Unmute ${memberName}`
+    case 'ban_proposals': return payload.duration_minutes === 0
+      ? `Revoke proposal rights from ${memberName} indefinitely`
+      : `Revoke proposal rights from ${memberName} for ${payload.duration_minutes}m`
+    case 'unban_proposals': return `Restore proposal rights to ${memberName}`
     case 'toggle_encryption': return `${payload.enable ? 'Enable' : 'Disable'} E2EE`
     case 'delete_message': return 'Delete a message'
     case 'change_threshold': return `Change vote threshold to ${payload.threshold}`
@@ -79,4 +86,4 @@ function formatProposalSummary(category, action, payload) {
   }
 }
 
-export { getActiveProposals }
+export { getActiveProposals, formatProposalSummary }

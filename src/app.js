@@ -1,11 +1,11 @@
-import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, formatUserDisplay, sha256 } from './utils.js'
+import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
 import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler } from './ui.js'
 import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor } from './identity.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
-import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig } from './room.js'
-import { createProposal, tallyVotes } from './voting.js'
-import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals } from './storage.js'
+import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId } from './room.js'
+import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
+import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 
 let currentRoomCode = null
@@ -23,6 +23,15 @@ let pendingJoinRequests = new Set()
 let isApproved = true
 let peerPubkeys = new Map()
 let joinExpiryTimer = null
+let appliedConfigUpdates = new Set()
+let seenMessageIds = new Set()
+let resolvedProposalIds = new Set()
+let voteProcessingLock = Promise.resolve()
+const MAX_SYNC_MESSAGES = 500
+const MAX_MESSAGE_SIZE = 65536
+const proposalRateLimits = new Map()
+const PROPOSAL_RATE_WINDOW = 60000
+const PROPOSAL_RATE_MAX = 3
 
 async function initMarkdown() {
   if (markdownReady) return
@@ -62,12 +71,20 @@ async function boot() {
     renderSidebar(identity, getRooms())
     showView('room')
     showOverlay(null)
+    showEmptyState(true)
   } else {
     showOverlay('welcome')
   }
 
   wireEvents()
   initMarkdown()
+}
+
+function showEmptyState(show) {
+  const el = $('#content-empty')
+  const roomContent = $('#room-content')
+  if (el) el.style.display = show ? 'flex' : 'none'
+  if (roomContent) roomContent.style.display = show ? 'none' : 'flex'
 }
 
 function showHome() {
@@ -77,6 +94,7 @@ function showHome() {
   showView('room')
   currentRoomCode = null
   currentRoomConfig = null
+  showEmptyState(true)
 }
 
 function syncRoomNameToRoomList(code, name) {
@@ -112,6 +130,7 @@ async function refreshMessageList() {
 
 async function enterRoom(code) {
   currentRoomCode = normalizeRoomCode(code)
+  showEmptyState(false)
   const topic = await roomCodeToTopic(currentRoomCode)
 
   const msgs = await loadMessages(currentRoomCode)
@@ -124,6 +143,13 @@ async function enterRoom(code) {
   if (config.name) syncRoomNameToRoomList(currentRoomCode, config.name)
 
   pendingProposals = await getActiveProposals(currentRoomCode)
+  resolvedProposalIds = await getResolvedProposalIds(currentRoomCode)
+  pendingProposals = pendingProposals.filter(p => !resolvedProposalIds.has(p.id))
+  for (const p of pendingProposals) {
+    if (p.votes && p.votes.length > 0) {
+      p.votes = await filterValidVotes(p.votes)
+    }
+  }
 
   const identity = getIdentity()
   const wasApproved = (currentRoomConfig.allow_list || []).includes(identity.pubkey) || currentRoomConfig.creator === identity.pubkey
@@ -154,6 +180,7 @@ async function enterRoom(code) {
   peerPubkeys.clear()
   pendingJoins.clear()
   knownPeers.set(identity.pubkey, { pubkey: identity.pubkey, username: identity.username })
+  proposalRateLimits.clear()
 
   const overlay = document.getElementById('approval-overlay')
   if (!wasApproved) {
@@ -188,17 +215,10 @@ async function enterRoom(code) {
   if (wasApproved) $('#input-message')?.focus()
 }
 
-const seenMessageIds = new Set()
-
 async function admitPeer(peerId, pubkey, username) {
   const shortKey = pubkey.slice(2, 6)
   const displayName = username ? `${username} (${shortKey})` : pubKeyShort(pubkey)
-  const sysMsg = await createSystemMessage(currentRoomCode, 'peer_join', {
-    text: `${displayName} joined the room`,
-  })
-  broadcast({ ...sysMsg, roomCode: currentRoomCode })
   refreshRoomStatus()
-  refreshMessageList()
 
   const msgs = await loadMessages(currentRoomCode)
   const rooms = getRooms().map(r => ({ code: r.code, name: r.name }))
@@ -223,24 +243,26 @@ async function admitPeer(peerId, pubkey, username) {
 function getApprovedMemberCount() {
   const allowList = currentRoomConfig?.allow_list || []
   const creator = currentRoomConfig?.creator
+  const banList = currentRoomConfig?.ban_list || []
   const approved = new Set(allowList)
   if (creator) approved.add(creator)
+  for (const pk of banList) approved.delete(pk)
   return Math.max(1, approved.size)
 }
 
 function resolveUsernames(summary, payload) {
-  if (!payload?.pubkey) return summary
+  if (!payload?.pubkey) return escapeHtml(summary)
   const known = knownPeers.get(payload.pubkey)
   const username = payload.username || known?.username
-  if (username) {
-    const shortKey = payload.pubkey.slice(2, 6)
-    const displayName = `${username} (${shortKey})`
-    return summary
-      .replace(pubKeyShort(payload.pubkey), displayName)
-      .replace(payload.pubkey.slice(0, 8) + '…', displayName)
-      .replace(payload.pubkey, displayName)
-  }
-  return summary
+  const shortKey = payload.pubkey.slice(2, 6)
+  const memberName = username ? `${username} (@${shortKey})` : pubKeyShort(payload.pubkey)
+  return escapeHtml(summary).replace(escapeHtml(username || pubKeyShort(payload.pubkey)), escapeHtml(memberName))
+}
+
+function formatJoinRequestSummary(pubkey, username) {
+  const shortKey = pubkey.slice(2, 6)
+  const name = username ? `${username} (@${shortKey})` : `@${shortKey}…`
+  return `${name} is requesting to join this room`
 }
 
 async function verifySignature(pubkeyHex, signatureB64, data) {
@@ -258,24 +280,24 @@ async function isValidIncomingMessage(msg) {
     const banList = currentRoomConfig?.ban_list || []
     const mutedList = currentRoomConfig?.muted_list || []
     if (banList.includes(msg.author) || mutedList.includes(msg.author)) return false
+    if (msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
     const expectedId = await sha256(msg.prev + msg.author + msg.ts + (msg.content?.text || ''))
     if (msg.id !== expectedId) return false
     const msgData = JSON.stringify({ type: msg.type, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
     return verifySignature(msg.author, msg.sig, msgData)
   }
   if (msg.type === 'system') {
-    return msg.author === 'system' && msg.content?.event
+    return msg.author === 'system' && msg.content?.event && msg._trusted === false
   }
   return false
 }
 
 async function isValidProposal(proposal) {
   if (!proposal.author) return false
-  if (proposal.sig) {
-    const proposalData = JSON.stringify({ id: proposal.id, author: proposal.author, action: proposal.action, category: proposal.category, created: proposal.created })
-    return verifySignature(proposal.author, proposal.sig, proposalData)
-  }
-  return false
+  if (!proposal.sig) return false
+  if (!proposal.payload || !proposal.expires || !proposal.threshold) return false
+  const proposalData = JSON.stringify({ id: proposal.id, author: proposal.author, action: proposal.action, category: proposal.category, payload: proposal.payload, threshold: proposal.threshold, expires: proposal.expires, speed: proposal.speed, created: proposal.created })
+  return verifySignature(proposal.author, proposal.sig, proposalData)
 }
 
 async function filterValidVotes(votes) {
@@ -295,7 +317,7 @@ async function handlePeerJoin(peerId) {
   const identity = getIdentity()
   if (!identity) return
 
-  const nonce = (await sha256('challenge' + peerId + Date.now() + Math.random())).slice(0, 32)
+  const nonce = (await sha256('challenge' + peerId + Date.now() + Array.from(secureRandomBytes(16)).map(b => b.toString(16).padStart(2, '0')).join(''))).slice(0, 32)
   pendingJoins.set(peerId, { nonce, ts: Date.now() })
 
   sendToPeer(peerId, {
@@ -311,18 +333,16 @@ async function handlePeerLeave(peerId) {
   peerPubkeys.delete(peerId)
   pendingJoins.delete(peerId)
 
-  const sysMsg = await createSystemMessage(currentRoomCode, 'peer_leave', {
-    text: `A peer left the room`,
-    peerId
-  })
-  broadcast({ ...sysMsg, roomCode: currentRoomCode })
   refreshRoomStatus()
-  refreshMessageList()
 }
 
 async function handlePeerMessage(data, peerId) {
   if (!data || !data.type) return
   if (data.roomCode && data.roomCode !== currentRoomCode) return
+  try {
+    const serialized = JSON.stringify(data)
+    if (serialized.length > MAX_MESSAGE_SIZE) return
+  } catch { return }
 
   if (data.type === 'challenge') {
     const identity = getIdentity()
@@ -343,6 +363,10 @@ async function handlePeerMessage(data, peerId) {
     if (!isApproved) return
     const joinState = pendingJoins.get(peerId)
     if (!joinState || joinState.nonce !== data.nonce) {
+      return
+    }
+    if (Date.now() - joinState.ts > 30000) {
+      pendingJoins.delete(peerId)
       return
     }
     pendingJoins.delete(peerId)
@@ -391,12 +415,12 @@ async function handlePeerMessage(data, peerId) {
           pubkey: data.pubkey,
           username: data.username
         }, 'standard')
+        proposal.join_request = true
+        proposal.summary = formatJoinRequestSummary(data.pubkey, data.username)
         pendingProposals.push(proposal)
         broadcast({ ...proposal, roomCode: currentRoomCode })
         renderActiveProposals()
-        const shortKey = data.pubkey.slice(2, 6)
-        const displayName = data.username ? `${data.username} (${shortKey})` : pubKeyShort(data.pubkey)
-        toast(`Join request from ${displayName}`, 'info')
+        toast(`Join request from ${data.username || pubKeyShort(data.pubkey)}`, 'info')
       }
       
       setTimeout(() => pendingJoinRequests.delete(requestKey), 5000)
@@ -409,10 +433,14 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'join_pending') {
+    const senderPubkey = peerPubkeys.get(peerId)
+    const allowList = currentRoomConfig?.allow_list || []
+    if (!senderPubkey || (!allowList.includes(senderPubkey) && senderPubkey !== currentRoomConfig?.creator)) return
     isApproved = false
     const el = document.getElementById('approval-overlay')
     if (el) el.style.display = 'flex'
     addRoom(currentRoomCode, currentRoomConfig?.name || formatRoomCode(currentRoomCode), 'pending')
+    renderSidebar(getIdentity(), getRooms())
     toast('Waiting for room approval...', 'info')
     const expiry = currentRoomConfig?.quick_expiry_ms || 3600000
     if (joinExpiryTimer) clearTimeout(joinExpiryTimer)
@@ -440,6 +468,9 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'join_rejected') {
+    const senderPubkey = peerPubkeys.get(peerId)
+    const allowList = currentRoomConfig?.allow_list || []
+    if (!senderPubkey || (!allowList.includes(senderPubkey) && senderPubkey !== currentRoomConfig?.creator)) return
     toast('Your join request was rejected' + (data.reason === 'banned' ? ' — you are banned from this room' : ''), 'error')
     if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
     const code = currentRoomCode
@@ -460,6 +491,12 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'join_approved') {
+    const senderPubkey = peerPubkeys.get(peerId)
+    const allowList = currentRoomConfig?.allow_list || []
+    const creator = currentRoomConfig?.creator
+    if (!senderPubkey || (!allowList.includes(senderPubkey) && senderPubkey !== creator)) {
+      return
+    }
     const wasAlreadyApproved = isApproved
     isApproved = true
     if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
@@ -468,7 +505,8 @@ async function handlePeerMessage(data, peerId) {
     if (!wasAlreadyApproved) toast('You\'ve been approved! Welcome to the room.', 'success')
     if (data.messages) {
       let newCount = 0
-      for (const msg of data.messages) {
+      const messages = data.messages.slice(0, MAX_SYNC_MESSAGES)
+      for (const msg of messages) {
         if (!seenMessageIds.has(msg.id)) {
           if (await isValidIncomingMessage(msg)) {
             await saveMessage(currentRoomCode, msg)
@@ -477,23 +515,25 @@ async function handlePeerMessage(data, peerId) {
           }
         }
       }
-      if (newCount > 0) await refreshMessageList()
+      if (newCount > 0) {
+        await refreshMessageList()
+        toast(`Synced ${newCount} message${newCount !== 1 ? 's' : ''} from peer`, 'success')
+      }
     }
     if (data.config) {
-      // Merge incoming config with existing, preferring existing non-empty values
       const existingConfig = currentRoomConfig || await loadConfig(currentRoomCode) || getDefaultConfig()
       const mergedConfig = { ...getDefaultConfig() }
-      // First apply existing config
       for (const [key, value] of Object.entries(existingConfig)) {
         if (value !== undefined && value !== null) {
           mergedConfig[key] = value
         }
       }
-      // Then apply incoming config (but don't overwrite non-empty existing values with empty)
+      const whitelist = getConfigMergeWhitelist()
       for (const [key, value] of Object.entries(data.config)) {
+        if (!whitelist.has(key)) continue
         if (value !== undefined && value !== null) {
           if (value === '' && mergedConfig[key] !== '' && mergedConfig[key] !== undefined) {
-            continue // Keep existing non-empty value
+            continue
           }
           mergedConfig[key] = value
         }
@@ -505,15 +545,11 @@ async function handlePeerMessage(data, peerId) {
       addRoom(currentRoomCode, roomName, 'active')
       syncRoomNameToRoomList(currentRoomCode, roomName)
       refreshRoomStatus()
-      // Update room list if on home screen
-      const homeView = document.getElementById('home-view')
-      if (homeView && homeView.style.display !== 'none') {
-        const identity = getIdentity()
-        renderHome(identity, getRooms())
-      }
+      renderSidebar(getIdentity(), getRooms())
     } else {
       addRoom(currentRoomCode, currentRoomConfig?.name || formatRoomCode(currentRoomCode), 'active')
       refreshRoomStatus()
+      renderSidebar(getIdentity(), getRooms())
     }
     if (data.rooms && Array.isArray(data.rooms)) {
       for (const room of data.rooms) {
@@ -521,6 +557,7 @@ async function handlePeerMessage(data, peerId) {
           addRoom(room.code, room.name || formatRoomCode(room.code), 'active')
         }
       }
+      renderSidebar(getIdentity(), getRooms())
     }
     if (data.proposals && Array.isArray(data.proposals)) {
       for (const p of data.proposals) {
@@ -542,13 +579,10 @@ async function handlePeerMessage(data, peerId) {
   if (!isApproved) return
 
   if (data.type === 'sync' && data.messages) {
-    const senderPubkey = peerPubkeys.get(peerId) || data.pubkey
+    const senderPubkey = peerPubkeys.get(peerId)
     if (!senderPubkey) return
+    if (data.messages.length > MAX_SYNC_MESSAGES) return
 
-    if (data.username && data.pubkey) {
-      peerPubkeys.set(peerId, data.pubkey)
-      knownPeers.set(data.pubkey, { pubkey: data.pubkey, username: data.username })
-    }
     let newCount = 0
     for (const msg of data.messages) {
       if (!seenMessageIds.has(msg.id)) {
@@ -562,13 +596,6 @@ async function handlePeerMessage(data, peerId) {
     if (data.config) {
       // Config changes must come via config_update with proposal validation
       // Sync only provides messages and proposals, not config changes
-    }
-    if (data.rooms && Array.isArray(data.rooms)) {
-      for (const room of data.rooms) {
-        if (room.code && !getRooms().find(r => r.code === room.code)) {
-          addRoom(room.code, room.name || formatRoomCode(room.code))
-        }
-      }
     }
     if (data.proposals && Array.isArray(data.proposals)) {
       for (const p of data.proposals) {
@@ -612,15 +639,30 @@ async function handlePeerMessage(data, peerId) {
 
   if (data.type === 'system') {
     if (seenMessageIds.has(data.id)) return
+    seenMessageIds.add(data.id)
+    if (data.content?.event === 'peer_join' || data.content?.event === 'peer_leave') return
+    await saveMessage(currentRoomCode, data)
+    await refreshMessageList()
     return
   }
 
   if (data.type === 'proposal') {
     if (!await isValidProposal(data)) return
     if (pendingProposals.find(p => p.id === data.id)) return
+    if (resolvedProposalIds.has(data.id)) return
+    const senderPubkey = peerPubkeys.get(peerId) || data.author
+    const now = Date.now()
+    const rl = proposalRateLimits.get(senderPubkey) || { count: 0, windowStart: now }
+    if (now - rl.windowStart > PROPOSAL_RATE_WINDOW) { rl.count = 0; rl.windowStart = now }
+    rl.count++
+    proposalRateLimits.set(senderPubkey, rl)
+    if (rl.count > PROPOSAL_RATE_MAX) return
+    const pBanList = currentRoomConfig?.proposal_ban_list || []
+    const pBan = pBanList.find(b => b.pubkey === data.author && (b.expires === null || b.expires > Date.now()))
+    if (pBan) return
     pendingProposals.push(data)
     if (currentRoomCode) await saveProposal(currentRoomCode, data)
-    toast('New proposal: ' + (data.summary || 'Vote requested'), 'info')
+    toast(data.join_request ? (data.summary || 'Join request received') : ('New proposal: ' + (data.summary || 'Vote requested')), 'info')
     renderActiveProposals()
   }
 
@@ -629,6 +671,15 @@ async function handlePeerMessage(data, peerId) {
     if (proposal && !proposal.resolved) {
       if (!proposal.votes) proposal.votes = []
       if (!data.sig || !data.voter) return
+      const allowList = currentRoomConfig?.allow_list || []
+      const creator = currentRoomConfig?.creator
+      if (!allowList.includes(data.voter) && data.voter !== creator) return
+      const banList = currentRoomConfig?.ban_list || []
+      if (banList.includes(data.voter)) return
+      if (hasVoted(currentRoomCode, data.proposalId, data.voter)) {
+        const existingLocalVote = proposal.votes?.find(v => v.voter === data.voter)
+        if (existingLocalVote && existingLocalVote.ts >= data.ts) return
+      }
       const voteData = JSON.stringify({ type: 'vote', proposalId: data.proposalId, approve: data.approve, voter: data.voter, ts: data.ts })
       const valid = await verifySignature(data.voter, data.sig, voteData)
       if (!valid) return
@@ -645,17 +696,21 @@ async function handlePeerMessage(data, peerId) {
         const result = tallyVotes(proposal, getApprovedMemberCount())
         if (result.passed) {
           proposal.resolved = true
+          resolvedProposalIds.add(proposal.id)
+          await saveResolvedProposalId(currentRoomCode, proposal.id)
           await saveProposal(currentRoomCode, proposal)
           await applyProposal(proposal)
           pendingProposals = pendingProposals.filter(p => p.id !== proposal.id)
           const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_passed', {
-            text: `Vote passed: ${proposal.summary}`
+            text: `${proposal.join_request ? '✅' : 'Proposal passed'}: ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
           })
           broadcast({ ...sysMsg, roomCode: currentRoomCode })
           await refreshMessageList()
           renderActiveProposals()
         } else if (result.failed) {
           proposal.resolved = true
+          resolvedProposalIds.add(proposal.id)
+          await saveResolvedProposalId(currentRoomCode, proposal.id)
           await saveProposal(currentRoomCode, proposal)
           pendingProposals = pendingProposals.filter(p => p.id !== proposal.id)
           if (proposal.action === 'join' && proposal.payload?.pubkey) {
@@ -666,8 +721,12 @@ async function handlePeerMessage(data, peerId) {
               }
             }
           }
+          const defeatMsg = await createSystemMessage(currentRoomCode, 'proposal_defeated', {
+            text: `❌ ${proposal.join_request ? 'Join request denied' : 'Proposal defeated'}: ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
+          })
+          broadcast({ ...defeatMsg, roomCode: currentRoomCode })
+          await refreshMessageList()
           renderActiveProposals()
-          toast('Proposal defeated: ' + proposal.summary, 'error')
         }
     }
   }
@@ -677,6 +736,9 @@ async function handlePeerMessage(data, peerId) {
     const proposal = data.proposal
     
     if (!await isValidProposal(proposal)) return
+    
+    if (appliedConfigUpdates.has(proposal.id)) return
+    if (proposal.expires && proposal.expires < Date.now()) return
     
     const validVotes = []
     const allowList = currentRoomConfig?.allow_list || []
@@ -702,6 +764,7 @@ async function handlePeerMessage(data, peerId) {
         configChanges.name = payload.name
         break
       case 'change_threshold':
+        if (typeof payload.threshold !== 'number' || payload.threshold < 0.5 || payload.threshold > 1.0) return
         configChanges.vote_threshold = payload.threshold
         break
       case 'toggle_encryption':
@@ -711,6 +774,8 @@ async function handlePeerMessage(data, peerId) {
         const banList = [...(currentRoomConfig?.ban_list || [])]
         if (!banList.includes(payload.pubkey)) banList.push(payload.pubkey)
         configChanges.ban_list = banList
+        const allowListAfterBan = [...(currentRoomConfig?.allow_list || [])].filter(pk => pk !== payload.pubkey)
+        configChanges.allow_list = allowListAfterBan
         break
       }
       case 'join': {
@@ -735,6 +800,20 @@ async function handlePeerMessage(data, peerId) {
         configChanges.muted_list = mutedList.filter(pk => pk !== payload.pubkey)
         break
       }
+      case 'ban_proposals': {
+        const pBanList = [...(currentRoomConfig?.proposal_ban_list || [])]
+        const existing = pBanList.findIndex(b => b.pubkey === payload.pubkey)
+        const entry = { pubkey: payload.pubkey, expires: payload.duration_minutes === 0 ? null : Date.now() + payload.duration_minutes * 60000 }
+        if (existing >= 0) pBanList[existing] = entry
+        else pBanList.push(entry)
+        configChanges.proposal_ban_list = pBanList
+        break
+      }
+      case 'unban_proposals': {
+        const pBanList = [...(currentRoomConfig?.proposal_ban_list || [])]
+        configChanges.proposal_ban_list = pBanList.filter(b => b.pubkey !== payload.pubkey)
+        break
+      }
       case 'delete_message': {
         const db = await import('./storage.js')
         const msgs = await db.getMessages(currentRoomCode)
@@ -752,16 +831,13 @@ async function handlePeerMessage(data, peerId) {
     
     if (Object.keys(configChanges).length === 0 && action !== 'delete_message') return
     
+    appliedConfigUpdates.add(proposal.id)
     currentRoomConfig = { ...currentRoomConfig, ...configChanges }
     await updateConfig(currentRoomCode, configChanges)
     renderRoomHeader({ code: currentRoomCode, name: currentRoomConfig.name })
     syncRoomNameToRoomList(currentRoomCode, currentRoomConfig.name)
     refreshRoomStatus()
-    const homeView = document.getElementById('home-view')
-    if (homeView && homeView.style.display !== 'none') {
-      const identity = getIdentity()
-      renderHome(identity, getRooms())
-    }
+    renderSidebar(getIdentity(), getRooms())
   }
 }
 
@@ -783,7 +859,10 @@ function handleRelayMessage(data) {
           }
         }
       }
-      if (newCount > 0) await refreshMessageList()
+      if (newCount > 0) {
+        await refreshMessageList()
+        toast(`Synced ${newCount} message${newCount !== 1 ? 's' : ''} from relay`, 'success')
+      }
     })()
   }
 }
@@ -834,8 +913,7 @@ function renderActiveProposals() {
     const noCount = (proposal.votes || []).filter(v => !v.approve).length
     const totalMembers = getApprovedMemberCount()
     const remaining = Math.max(0, Math.round((proposal.expires - Date.now()) / 60000))
-    const proposerPubkeyShort = pubKeyShort(proposal.author)
-    const summary = resolveUsernames(proposal.summary, proposal.payload)
+    const summary = resolveUsernames(formatProposalSummary(proposal.category, proposal.action, proposal.payload), proposal.payload)
     const identity = getIdentity()
     const myVote = (proposal.votes || []).find(v => v.voter === identity?.pubkey)
 
@@ -843,8 +921,12 @@ function renderActiveProposals() {
       ? `<button class="btn btn-ghost btn-sm" data-ban-pubkey="${proposal.payload.pubkey}" data-ban-username="${proposal.payload.username || ''}" title="Propose ban">🚫</button>`
       : ''
 
+    const proposalText = proposal.join_request
+      ? `敲门 ${summary}`
+      : `🗳️ ${(() => { const s = proposal.author.slice(2, 6); const n = proposal.username ? `${proposal.username} (@${s})` : `@${s}…`; return escapeHtml(n) })()} proposed: ${summary}`
+
     banner.innerHTML = `
-      <span class="proposal-text">🗳️ ${proposerPubkeyShort} proposed: ${summary}</span>
+      <span class="proposal-text">${proposalText}</span>
       <span class="vote-info">${yesCount + noCount}/${totalMembers} voted · ${remaining}m left${myVote ? ` · you voted ${myVote.approve ? '👍' : '👎'}` : ''}</span>
       <div class="vote-btns">
         <button class="btn btn-ghost btn-sm${myVote?.approve ? ' active' : ''}" data-vote-yes="${proposal.id}">👍 ${yesCount}</button>
@@ -938,7 +1020,7 @@ async function wireEvents() {
     }
   })
 
-  $('#btn-new-room')?.addEventListener('click', () => showModal('modal-newroom'))
+  $('#btn-new-room')?.addEventListener('click', () => showModal('newroom'))
 
   $('#input-room-name')?.addEventListener('input', (e) => {
     $('#btn-newroom-confirm').disabled = !e.target.value.trim()
@@ -954,7 +1036,7 @@ async function wireEvents() {
   $('#btn-newroom-confirm')?.addEventListener('click', async () => {
     const name = $('#input-room-name').value.trim()
     if (!name) return
-    hideModal('modal-newroom')
+    hideModal('newroom')
     const code = generateRoomCode()
     const identity = getIdentity()
     await updateConfig(code, { name, creator: identity?.pubkey || '', allow_list: identity?.pubkey ? [identity.pubkey] : [] })
@@ -963,12 +1045,12 @@ async function wireEvents() {
     await enterRoom(code)
   })
 
-  $('#btn-newroom-cancel')?.addEventListener('click', () => hideModal('modal-newroom'))
+  $('#btn-newroom-cancel')?.addEventListener('click', () => hideModal('newroom'))
 
   $('#btn-join-room')?.addEventListener('click', () => {
     $('#input-join-code').value = ''
     $('#btn-join-confirm').disabled = true
-    showModal('modal-join')
+    showModal('join')
   })
 
   $('#input-join-code')?.addEventListener('input', (e) => {
@@ -989,11 +1071,11 @@ async function wireEvents() {
   $('#btn-join-confirm')?.addEventListener('click', async () => {
     const code = normalizeRoomCode($('#input-join-code').value)
     if (code.length !== 10) return
-    hideModal('modal-join')
+    hideModal('join')
     await enterRoom(code)
   })
 
-  $('#btn-join-cancel')?.addEventListener('click', () => hideModal('modal-join'))
+  $('#btn-join-cancel')?.addEventListener('click', () => hideModal('join'))
 
   const roomList = $('#room-list-items')
   if (roomList) {
@@ -1006,14 +1088,29 @@ async function wireEvents() {
         if (code) {
           const room = getRooms().find(r => r.code === code)
           const isPending = room?.status === 'pending'
+          const config = code === currentRoomCode ? currentRoomConfig : null
+          const onAllowList = config && (config.allow_list || []).includes(getIdentity()?.pubkey)
           const msg = isPending 
             ? 'This will cancel your join request and remove the room. You can rejoin later.'
-            : 'You will be removed from this room and will need to request to join again.'
+            : onAllowList
+              ? 'You will leave this room. Since you\'re an approved member, you can rejoin without needing approval.'
+              : 'You will be removed from this room. You will need to request to join again.'
           const ok = await confirm('Leave room?', msg)
           if (!ok) return
           if (currentRoomCode === code) {
             if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
             await leaveRoom()
+            currentRoomCode = null
+            currentRoomConfig = null
+            knownPeers.clear()
+            peerPubkeys.clear()
+            pendingJoins.clear()
+            pendingProposals = []
+            seenMessageIds.clear()
+            isApproved = true
+            const overlay = document.getElementById('approval-overlay')
+            if (overlay) overlay.style.display = 'none'
+            showHome()
           }
           await removeRoom(code)
           const identity = getIdentity()
@@ -1031,11 +1128,20 @@ async function wireEvents() {
 
   $('#btn-leave-room')?.addEventListener('click', async () => {
     const code = currentRoomCode
-    const ok = await confirm('Leave room?', 'You will be removed from this room and will need to request to join again.')
+    if (!code) return
+    const room = getRooms().find(r => r.code === code)
+    const isPending = room?.status === 'pending'
+    const onAllowList = (currentRoomConfig?.allow_list || []).includes(getIdentity()?.pubkey)
+    const msg = isPending
+      ? 'This will cancel your join request and remove the room. You can rejoin later.'
+      : onAllowList
+        ? 'You will leave this room. Since you\'re an approved member, you can rejoin without needing approval.'
+        : 'You will be removed from this room. You will need to request to join again.'
+    const ok = await confirm('Leave room?', msg)
     if (!ok) return
     if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
     await leaveRoom()
-    if (code) await removeRoom(code)
+    await removeRoom(code)
     currentRoomCode = null
     currentRoomConfig = null
     knownPeers.clear()
@@ -1159,7 +1265,7 @@ async function wireEvents() {
   $('#btn-propose')?.addEventListener('click', () => {
     if (!currentRoomCode) return
     renderProposalFields()
-    showModal('modal-proposal')
+    showModal('proposal')
   })
 
   $$('#speed-toggle .btn').forEach(btn => {
@@ -1170,10 +1276,17 @@ async function wireEvents() {
     })
   })
 
-  $('#btn-proposal-cancel')?.addEventListener('click', () => hideModal('modal-proposal'))
+  $('#btn-proposal-cancel')?.addEventListener('click', () => hideModal('proposal'))
 
   $('#btn-proposal-submit')?.addEventListener('click', async () => {
     if (!currentRoomCode) return
+    const identity = getIdentity()
+    const pBanList = currentRoomConfig?.proposal_ban_list || []
+    const pBan = pBanList.find(b => b.pubkey === identity?.pubkey)
+    if (pBan && (pBan.expires === null || pBan.expires > Date.now())) {
+      toast('Your proposal rights have been revoked in this room', 'error')
+      return
+    }
     const activeCount = pendingProposals.filter(p => !p.resolved && p.expires > Date.now()).length
     const maxProposals = currentRoomConfig?.max_proposals || 3
     if (activeCount >= maxProposals) {
@@ -1198,7 +1311,7 @@ async function wireEvents() {
       pendingProposals.push(proposal)
       broadcast({ ...proposal, roomCode: currentRoomCode })
       sendToRelay({ ...proposal, roomCode: currentRoomCode })
-      hideModal('modal-proposal')
+      hideModal('proposal')
       toast('Proposal submitted!', 'success')
       renderActiveProposals()
     } catch (e) {
@@ -1228,6 +1341,7 @@ async function wireEvents() {
   })
   $('#btn-back-settings')?.addEventListener('click', () => {
     showView('room')
+    showEmptyState(!currentRoomCode)
   })
 
   $('#btn-update-username')?.addEventListener('click', async () => {
@@ -1331,7 +1445,7 @@ async function wireEvents() {
     
     if (input) input.value = ''
     if (csvInput) csvInput.value = ''
-    showModal('modal-p2p-manage')
+    showModal('p2p-manage')
   }
   
   $('#toggle-nostr-override')?.addEventListener('change', (e) => {
@@ -1390,24 +1504,50 @@ async function wireEvents() {
       await setTorrentTrackers(items)
     }
     
-    hideModal('modal-p2p-manage')
-    toast('Saved', 'success')
+    hideModal('p2p-manage')
   })
   
-  $('#btn-p2p-cancel')?.addEventListener('click', () => hideModal('modal-p2p-manage'))
+  $('#btn-p2p-cancel')?.addEventListener('click', () => hideModal('p2p-manage'))
   
   function openSettings() {
     const identity = getIdentity()
-    if (identity) $('#settings-username').value = identity.username
+    if (identity) {
+      $('#settings-username').value = identity.username
+      const pkField = $('#settings-pubkey')
+      if (pkField) pkField.value = identity.pubkey
+    }
     renderRelays(getRelays(currentRoomCode || ''))
     renderSettingsRecovery([], false)
     renderP2PToggles()
     renderAccentPicker(getAccentColor())
     showView('settings')
+    showEmptyState(false)
     $('#sidebar')?.classList.remove('mobile-open')
   }
   
+  $('#btn-sidebar-settings')?.addEventListener('click', (e) => {
+    e.stopPropagation()
+    openSettings()
+  })
+
   $('#sidebar-user')?.addEventListener('click', openSettings)
+
+  $('#sidebar-pubkey')?.addEventListener('click', (e) => {
+    e.stopPropagation()
+    const identity = getIdentity()
+    if (identity?.pubkey) {
+      navigator.clipboard.writeText(identity.pubkey)
+      toast('Public key copied', 'success')
+    }
+  })
+
+  $('#btn-copy-pubkey')?.addEventListener('click', () => {
+    const identity = getIdentity()
+    if (identity?.pubkey) {
+      navigator.clipboard.writeText(identity.pubkey)
+      toast('Public key copied', 'success')
+    }
+  })
 
   $('#btn-theme-dark')?.addEventListener('click', () => setTheme('dark'))
   $('#btn-theme-light')?.addEventListener('click', () => setTheme('light'))
@@ -1434,8 +1574,7 @@ async function wireEvents() {
     if (ok) {
       await leaveRoom()
       clearAllData()
-      toast('All data cleared', 'success')
-      showView('welcome')
+      location.reload()
     }
   })
 
@@ -1466,7 +1605,7 @@ function showBanModal(pubkey, username) {
   renderPayloadFields()
   const pubkeyInput = $('#proposal-pubkey')
   if (pubkeyInput) pubkeyInput.value = pubkey
-  showModal('modal-proposal')
+  showModal('proposal')
 }
 
 function renderProposalFields() {
@@ -1489,7 +1628,9 @@ function renderProposalFields() {
       { value: 'unmute', label: 'Unmute a member' }
     ],
     governance: [
-      { value: 'change_threshold', label: 'Change vote threshold' }
+      { value: 'change_threshold', label: 'Change vote threshold' },
+      { value: 'ban_proposals', label: 'Revoke proposal rights' },
+      { value: 'unban_proposals', label: 'Restore proposal rights' }
     ]
   }
 
@@ -1524,7 +1665,11 @@ function renderPayloadFields() {
     case 'join':
     case 'mute':
     case 'unmute':
+    case 'unban_proposals':
       container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem">'
+      break
+    case 'ban_proposals':
+      container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem"><div class="form-group" style="margin-top:8px"><label for="proposal-duration">Duration in minutes (0 = indefinite)</label><input type="number" id="proposal-duration" class="input" placeholder="0" min="0" step="1" value="0"></div>'
       break
     case 'toggle_encryption':
       container.innerHTML = '<p class="hint">This will toggle end-to-end encryption for the room.</p>'
@@ -1548,11 +1693,20 @@ function getProposalPayload(action) {
     case 'ban':
     case 'join':
     case 'mute':
-    case 'unmute': {
+    case 'unmute':
+    case 'unban_proposals': {
       const pubkey = $('#proposal-pubkey')?.value?.trim()
       if (!pubkey) return null
       const known = knownPeers.get(pubkey)
       return { pubkey, username: known?.username || '' }
+    }
+    case 'ban_proposals': {
+      const pubkey = $('#proposal-pubkey')?.value?.trim()
+      if (!pubkey) return null
+      const duration = parseInt($('#proposal-duration')?.value, 10)
+      if (isNaN(duration) || duration < 0) return null
+      const known = knownPeers.get(pubkey)
+      return { pubkey, username: known?.username || '', duration_minutes: duration }
     }
     case 'toggle_encryption':
       return { enable: true }
@@ -1607,11 +1761,13 @@ async function handleVote(proposalId, approve) {
   const result = tallyVotes(proposal, getApprovedMemberCount())
   if (result.passed) {
     proposal.resolved = true
+    resolvedProposalIds.add(proposal.id)
+    await saveResolvedProposalId(currentRoomCode, proposal.id)
     await saveProposal(currentRoomCode, proposal)
     await applyProposal(proposal)
     pendingProposals = pendingProposals.filter(p => p.id !== proposalId)
     const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_passed', {
-      text: `Vote passed: ${proposal.summary}`
+      text: `${proposal.join_request ? '✅' : 'Proposal passed'}: ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
     })
     broadcast({ ...sysMsg, roomCode: currentRoomCode })
     await refreshMessageList()
@@ -1619,6 +1775,8 @@ async function handleVote(proposalId, approve) {
     toast('Vote passed: ' + proposal.summary, 'success')
   } else if (result.failed) {
     proposal.resolved = true
+    resolvedProposalIds.add(proposal.id)
+    await saveResolvedProposalId(currentRoomCode, proposal.id)
     await saveProposal(currentRoomCode, proposal)
     pendingProposals = pendingProposals.filter(p => p.id !== proposalId)
     if (proposal.action === 'join' && proposal.payload?.pubkey) {
@@ -1629,8 +1787,12 @@ async function handleVote(proposalId, approve) {
         }
       }
     }
+    const defeatMsg = await createSystemMessage(currentRoomCode, 'proposal_defeated', {
+      text: `❌ ${proposal.join_request ? 'Join request denied' : 'Proposal defeated'}: ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
+    })
+    broadcast({ ...defeatMsg, roomCode: currentRoomCode })
+    await refreshMessageList()
     renderActiveProposals()
-    toast('Proposal defeated: ' + proposal.summary, 'error')
   } else if (changing) {
     toast('Vote changed to ' + (approve ? 'yes' : 'no'), 'success')
   }
@@ -1646,6 +1808,7 @@ async function applyProposal(proposal) {
       syncRoomNameToRoomList(currentRoomCode, currentRoomConfig.name)
       break
     case 'change_threshold':
+      if (typeof payload.threshold !== 'number' || payload.threshold < 0.5 || payload.threshold > 1.0) break
       currentRoomConfig = await updateConfig(currentRoomCode, { vote_threshold: payload.threshold })
       toast(`Vote threshold changed to ${(payload.threshold * 100).toFixed(0)}%`, 'success')
       break
@@ -1656,7 +1819,8 @@ async function applyProposal(proposal) {
     case 'ban':
       const banList = currentRoomConfig.ban_list || []
       if (!banList.includes(payload.pubkey)) banList.push(payload.pubkey)
-      currentRoomConfig = await updateConfig(currentRoomCode, { ban_list: banList })
+      const allowListAfterBan = (currentRoomConfig.allow_list || []).filter(pk => pk !== payload.pubkey)
+      currentRoomConfig = await updateConfig(currentRoomCode, { ban_list: banList, allow_list: allowListAfterBan })
       break
     case 'join': {
       const allowList = currentRoomConfig.allow_list || []
@@ -1695,6 +1859,24 @@ async function applyProposal(proposal) {
       const mutedList = currentRoomConfig.muted_list || []
       const updated = mutedList.filter(pk => pk !== payload.pubkey)
       currentRoomConfig = await updateConfig(currentRoomCode, { muted_list: updated })
+      break
+    }
+    case 'ban_proposals': {
+      const pBanList = currentRoomConfig.proposal_ban_list || []
+      const existing = pBanList.findIndex(b => b.pubkey === payload.pubkey)
+      const entry = {
+        pubkey: payload.pubkey,
+        expires: payload.duration_minutes === 0 ? null : Date.now() + payload.duration_minutes * 60000
+      }
+      if (existing >= 0) pBanList[existing] = entry
+      else pBanList.push(entry)
+      currentRoomConfig = await updateConfig(currentRoomCode, { proposal_ban_list: pBanList })
+      break
+    }
+    case 'unban_proposals': {
+      const pBanList = currentRoomConfig.proposal_ban_list || []
+      const updated = pBanList.filter(b => b.pubkey !== payload.pubkey)
+      currentRoomConfig = await updateConfig(currentRoomCode, { proposal_ban_list: updated })
       break
     }
     case 'delete_message': {

@@ -1,4 +1,4 @@
-import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, formatUserDisplay } from './utils.js'
+import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, escapeHtml } from './utils.js'
 
 const AVATAR_COLORS = [
   '#8b5cf6','#3b82f6','#06b6d4','#f43f5e','#f59e0b','#84cc16',
@@ -27,9 +27,6 @@ export { avatarColor, avatarHTML }
 export function showView(name) {
   $('.content-view.active')?.classList.remove('active')
   $(`#view-${name}`)?.classList.add('active')
-  
-  const empty = $('#content-empty')
-  if (empty) empty.style.display = (name === 'room' || name === 'settings') ? 'none' : 'flex'
 }
 
 export function showOverlay(name) {
@@ -55,10 +52,15 @@ export function toast(message, type = 'info', duration = 4000) {
   el.className = `toast${type !== 'info' ? ' toast-' + type : ''}`
   const icon = type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ'
   el.innerHTML = `<span class="toast-icon">${icon}</span><span>${message}</span>`
+  el.addEventListener('click', () => {
+    el.classList.toggle('toast-expanded')
+  })
   container.appendChild(el)
   setTimeout(() => {
-    el.style.animation = 'toast-out .2s ease forwards'
-    setTimeout(() => el.remove(), 200)
+    if (!el.classList.contains('toast-expanded')) {
+      el.style.animation = 'toast-out .2s ease forwards'
+      setTimeout(() => el.remove(), 200)
+    }
   }, duration)
 }
 
@@ -158,11 +160,15 @@ export function renderRoomHeader(room) {
 export function renderRoomStatus(status) {
   const el = $('#room-status')
   const parts = []
-  if (status.memberCount !== undefined) parts.push(`<span class="status-item">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
+  if (status.memberCount !== undefined) parts.push(`<span class="status-item status-item-link" id="status-member-count" style="text-decoration:underline;cursor:pointer">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
   if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">🗳 ${Math.round(status.voteThreshold * 100)}%</span>`)
   parts.push(`<span class="status-item"><span class="lock-icon">${status.encrypted ? '🔒' : '🔓'}</span> E2EE${status.encrypted ? '' : ' off'}</span>`)
   if (status.relayConnected) parts.push(`<span class="status-item">⚡ relay</span>`)
   el.innerHTML = parts.join('')
+  $('#status-member-count')?.addEventListener('click', () => {
+    const btn = $('#btn-members')
+    if (btn) btn.click()
+  })
 }
 
 export function renderMessages(messages, identity) {
@@ -191,7 +197,7 @@ export function renderMessages(messages, identity) {
     if (msg.type === 'system') {
       const div = document.createElement('div')
       div.className = 'msg-system'
-      div.textContent = msg.content?.event || msg.content?.text || ''
+      div.innerHTML = msg.content?.text || msg.content?.event || ''
       fragment.appendChild(div)
       lastAuthor = ''
       currentGroup = null
@@ -201,7 +207,8 @@ export function renderMessages(messages, identity) {
     if (msg.type === 'chat') {
       const isSelf = msg.author === identity?.pubkey
       const username = isSelf ? identity.username : (msg.username || null)
-      const authorDisplay = formatUserDisplay(msg.author, username)
+      const shortKey = msg.author.slice(2, 6)
+      const authorName = username ? `${username} (@${shortKey})` : `@${shortKey}…`
       const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
 
       if (gap) {
@@ -213,7 +220,7 @@ export function renderMessages(messages, identity) {
         header.innerHTML = `
           ${avatarHTML(msg.author, username || pubKeyShort(msg.author), 24)}
           <div class="msg-group-meta">
-            <span class="msg-author" style="color:${avatarColor(msg.author)}">${authorDisplay}</span>
+            <span class="msg-author" style="color:${avatarColor(msg.author)}">${escapeHtml(authorName)}</span>
             <span class="msg-time-inline">${formatTime(msg.ts)}</span>
           </div>
         `
@@ -261,11 +268,12 @@ export function renderMembers(members, identity) {
   list.innerHTML = members.map(m => {
     const isSelf = m.pubkey === identity?.pubkey
     const username = isSelf ? identity.username : (m.username || null)
-    const display = formatUserDisplay(m.pubkey, username)
+    const shortKey = m.pubkey.slice(2, 6)
+    const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}…`
     return `<div class="member-item" data-pubkey="${m.pubkey}" style="cursor:pointer">
       ${avatarHTML(m.pubkey, username || pubKeyShort(m.pubkey), 24)}
       <div class="member-info">
-        ${display}${isSelf ? ' <span class="member-you">(you)</span>' : ''}
+        ${escapeHtml(displayName)}${isSelf ? ' <span class="member-you">(you)</span>' : ''}
       </div>
     </div>`
   }).join('')

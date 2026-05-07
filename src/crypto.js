@@ -26,6 +26,7 @@ function mod(a, m = P) { return ((a % m) + m) % m }
 
 function modInv(a, m) {
   a = mod(a, m)
+  if (a === 0n) throw new Error('modInv: zero has no inverse')
   let b = m, x0 = 0n, x1 = 1n
   while (a > 0n) {
     const q = b / a
@@ -96,7 +97,7 @@ export async function importFromMnemonic(mnemonic) {
     'raw', seed, { name: 'PBKDF2' }, false, ['deriveBits']
   )
   const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: encoder.encode('fchat-identity'), iterations: 1000, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: encoder.encode('fchat-identity'), iterations: 600000, hash: 'SHA-256' },
     keyMaterial, 256
   )
   const d = ensureValidScalar(new Uint8Array(bits))
@@ -203,6 +204,7 @@ export function importPublicJWKFromHex(hex) {
 }
 
 function hexToBytes(hex) {
+  if (!/^[0-9a-fA-F]*$/.test(hex) || hex.length % 2 !== 0) throw new Error('Invalid hex string')
   const buf = new Uint8Array(hex.length / 2)
   for (let i = 0; i < hex.length; i += 2) buf[i / 2] = parseInt(hex.slice(i, i + 2), 16)
   return buf
