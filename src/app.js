@@ -1391,9 +1391,7 @@ function renderProposalFields() {
   const actionOptions = {
     settings: [
       { value: 'change_name', label: 'Change room name' },
-      { value: 'toggle_encryption', label: 'Toggle E2EE' },
-      { value: 'go_private', label: 'Make invite-only' },
-      { value: 'go_public', label: 'Make publicly joinable' }
+      { value: 'toggle_encryption', label: 'Toggle E2EE' }
     ],
     membership: [
       { value: 'kick', label: 'Kick a member' },
@@ -1445,10 +1443,6 @@ function renderPayloadFields() {
     case 'toggle_encryption':
       container.innerHTML = '<p class="hint">This will toggle end-to-end encryption for the room.</p>'
       break
-    case 'go_private':
-    case 'go_public':
-      container.innerHTML = '<p class="hint">This will change the room join policy.</p>'
-      break
     case 'change_threshold':
       container.innerHTML = '<input type="number" id="proposal-threshold" class="input" placeholder="0.51" min="0.01" max="1.0" step="0.01" value="0.51">'
       break
@@ -1476,10 +1470,6 @@ function getProposalPayload(action) {
     }
     case 'toggle_encryption':
       return { enable: true }
-    case 'go_private':
-      return { invite_only: true }
-    case 'go_public':
-      return { invite_only: false }
     case 'change_threshold': {
       const threshold = parseFloat($('#proposal-threshold')?.value)
       if (isNaN(threshold) || threshold < 0.01 || threshold > 1.0) return null
@@ -1568,12 +1558,6 @@ async function applyProposal(proposal) {
       currentRoomConfig = await updateConfig(currentRoomCode, { name: payload.name })
       renderRoomHeader({ code: currentRoomCode, name: currentRoomConfig.name })
       syncRoomNameToRoomList(currentRoomCode, currentRoomConfig.name)
-      break
-    case 'go_private':
-      currentRoomConfig = await updateConfig(currentRoomCode, { invite_only: true })
-      break
-    case 'go_public':
-      currentRoomConfig = await updateConfig(currentRoomCode, { invite_only: false })
       break
     case 'change_threshold':
       currentRoomConfig = await updateConfig(currentRoomCode, { vote_threshold: payload.threshold })
