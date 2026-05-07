@@ -4,7 +4,7 @@ import { saveMessage, getMessages, saveConfig, getConfig, saveMessages } from '.
 
 const DEFAULT_CONFIG = {
   name: '',
-  encrypted: false,
+  encrypted: true,
   vote_threshold: 0.51,
   standard_expiry_ms: 86400000,
   quick_expiry_ms: 3600000,

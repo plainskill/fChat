@@ -677,20 +677,34 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'config_update') {
-    const senderPubkey = peerPubkeys.get(peerId) || data.author
-    if (!senderPubkey) return
-    if (senderPubkey !== currentRoomConfig?.creator) return
-    if (data.sig && data.config) {
-      const valid = await verifySignature(senderPubkey, data.sig, JSON.stringify(data.config))
-      if (!valid) return
+    if (!data.proposal || !data.config) return
+    const proposal = data.proposal
+    
+    if (!await isValidProposal(proposal)) return
+    
+    const validVotes = []
+    const allowList = currentRoomConfig?.allow_list || []
+    const creator = currentRoomConfig?.creator
+    for (const vote of proposal.votes || []) {
+      if (!vote.sig || !vote.voter) continue
+      const voteData = JSON.stringify({ type: 'vote', proposalId: proposal.id, approve: vote.approve, voter: vote.voter, ts: vote.ts })
+      if (!await verifySignature(vote.voter, vote.sig, voteData)) continue
+      if (!allowList.includes(vote.voter) && vote.voter !== creator) continue
+      validVotes.push(vote)
     }
+    
+    proposal.votes = validVotes
+    const memberCount = getApprovedMemberCount()
+    const result = tallyVotes(proposal, memberCount)
+    if (!result.passed) return
+    
     const allowedFields = ['name', 'encrypted', 'vote_threshold', 'standard_expiry_ms', 'quick_expiry_ms', 'invite_only', 'ban_list', 'allow_list', 'muted_list', 'moderators']
     const filtered = {}
     for (const key of allowedFields) {
       const value = data.config[key]
       if (value !== undefined && value !== null) {
         if (key === 'name' && value === '' && currentRoomConfig?.name) {
-          continue // Don't overwrite existing name with empty string
+          continue
         }
         filtered[key] = value
       }
@@ -700,7 +714,6 @@ async function handlePeerMessage(data, peerId) {
     renderRoomHeader({ code: currentRoomCode, name: currentRoomConfig.name })
     syncRoomNameToRoomList(currentRoomCode, currentRoomConfig.name)
     refreshRoomStatus()
-    // Update room list if on home screen
     const homeView = document.getElementById('home-view')
     if (homeView && homeView.style.display !== 'none') {
       const identity = getIdentity()
@@ -1622,7 +1635,41 @@ async function applyProposal(proposal) {
       break
     }
   }
-  broadcast({ type: 'config_update', roomCode: currentRoomCode, config: currentRoomConfig, sig: await identitySign(JSON.stringify(currentRoomConfig)), author: getIdentity()?.pubkey })
+  const configChanges = {}
+  switch (action) {
+    case 'change_name':
+      configChanges.name = payload.name
+      break
+    case 'change_threshold':
+      configChanges.vote_threshold = payload.threshold
+      break
+    case 'toggle_encryption':
+      configChanges.encrypted = payload.enable
+      break
+    case 'ban':
+      configChanges.ban_list = currentRoomConfig.ban_list
+      break
+    case 'join':
+      configChanges.allow_list = currentRoomConfig.allow_list
+      break
+    case 'kick':
+      configChanges.allow_list = currentRoomConfig.allow_list
+      break
+    case 'mute':
+      configChanges.muted_list = currentRoomConfig.muted_list
+      break
+    case 'unmute':
+      configChanges.muted_list = currentRoomConfig.muted_list
+      break
+  }
+  broadcast({
+    type: 'config_update',
+    roomCode: currentRoomCode,
+    proposal,
+    config: configChanges,
+    sig: await identitySign(JSON.stringify({ proposalId: proposal.id, config: configChanges })),
+    author: getIdentity()?.pubkey
+  })
   refreshRoomStatus()
 }
 
