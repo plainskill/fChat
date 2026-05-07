@@ -71,6 +71,7 @@ function formatProposalSummary(category, action, payload) {
     case 'kick': return `Kick ${memberName}`
     case 'ban': return `Ban ${memberName}`
     case 'mute': return `Mute ${memberName}`
+    case 'unmute': return `Unmute ${memberName}`
     case 'toggle_encryption': return `${payload.enable ? 'Enable' : 'Disable'} E2EE`
     case 'go_private': return 'Make room invite-only'
     case 'go_public': return 'Make room publicly joinable'

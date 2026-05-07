@@ -1401,7 +1401,8 @@ function renderProposalFields() {
       { value: 'join', label: 'Approve a member to join' }
     ],
     moderation: [
-      { value: 'mute', label: 'Mute a member' }
+      { value: 'mute', label: 'Mute a member' },
+      { value: 'unmute', label: 'Unmute a member' }
     ],
     governance: [
       { value: 'change_threshold', label: 'Change vote threshold' }
@@ -1438,6 +1439,7 @@ function renderPayloadFields() {
     case 'ban':
     case 'join':
     case 'mute':
+    case 'unmute':
       container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem">'
       break
     case 'toggle_encryption':
@@ -1465,7 +1467,8 @@ function getProposalPayload(action) {
     case 'kick':
     case 'ban':
     case 'join':
-    case 'mute': {
+    case 'mute':
+    case 'unmute': {
       const pubkey = $('#proposal-pubkey')?.value?.trim()
       if (!pubkey) return null
       const known = knownPeers.get(pubkey)
@@ -1616,6 +1619,12 @@ async function applyProposal(proposal) {
         mutedList.push(payload.pubkey)
         currentRoomConfig = await updateConfig(currentRoomCode, { muted_list: mutedList })
       }
+      break
+    }
+    case 'unmute': {
+      const mutedList = currentRoomConfig.muted_list || []
+      const updated = mutedList.filter(pk => pk !== payload.pubkey)
+      currentRoomConfig = await updateConfig(currentRoomCode, { muted_list: updated })
       break
     }
     case 'delete_message': {
