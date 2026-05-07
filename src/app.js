@@ -765,7 +765,7 @@ function renderActiveProposals() {
     const noCount = (proposal.votes || []).filter(v => !v.approve).length
     const totalMembers = getApprovedMemberCount()
     const remaining = Math.max(0, Math.round((proposal.expires - Date.now()) / 60000))
-    const proposerDisplay = formatUserDisplay(proposal.author, proposal.username)
+    const proposerPubkeyShort = pubKeyShort(proposal.author)
     const summary = resolveUsernames(proposal.summary, proposal.payload)
     const identity = getIdentity()
     const myVote = (proposal.votes || []).find(v => v.voter === identity?.pubkey)
@@ -775,7 +775,7 @@ function renderActiveProposals() {
       : ''
 
     banner.innerHTML = `
-      <span class="proposal-text">🗳️ ${proposerDisplay} proposed: ${summary}</span>
+      <span class="proposal-text">🗳️ ${proposerPubkeyShort} proposed: ${summary}</span>
       <span class="vote-info">${yesCount + noCount}/${totalMembers} voted · ${remaining}m left${myVote ? ` · you voted ${myVote.approve ? '👍' : '👎'}` : ''}</span>
       <div class="vote-btns">
         <button class="btn btn-ghost btn-sm${myVote?.approve ? ' active' : ''}" data-vote-yes="${proposal.id}">👍 ${yesCount}</button>
