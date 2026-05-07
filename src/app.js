@@ -1,6 +1,6 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, formatUserDisplay, sha256 } from './utils.js'
 import { showView, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderHome, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, autoResizeTextarea, setTheme, confirm, initConfirmHandler } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays } from './identity.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride } from './identity.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
 import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig } from './room.js'
@@ -1135,14 +1135,6 @@ async function wireEvents() {
     }
   })
 
-  $('#btn-settings')?.addEventListener('click', () => {
-    const identity = getIdentity()
-    if (identity) $('#settings-username').value = identity.username
-    renderRelays(getRelays(currentRoomCode || ''))
-    renderSettingsRecovery([], false)
-    showView('settings')
-  })
-
   $('#btn-back-home')?.addEventListener('click', () => showHome())
   $('#btn-back-settings')?.addEventListener('click', () => showHome())
 
@@ -1190,78 +1182,135 @@ async function wireEvents() {
     renderRelays(relays)
   })
 
-  // Torrent trackers
-  function renderTorrentTrackers() {
-    const trackers = getTorrentTrackers()
-    const list = $('#torrent-trackers-list')
+  // P2P Signaling settings
+  let p2pManageType = null  // 'nostr' or 'torrent'
+  
+  function renderP2PToggles() {
+    const nostrOverride = getNostrOverride()
+    const torrentOverride = getTorrentOverride()
+    
+    const nostrCheckbox = $('#toggle-nostr-override')
+    const nostrStatus = $('#nostr-override-status')
+    const nostrBtn = $('#btn-manage-nostr')
+    
+    const torrentCheckbox = $('#toggle-torrent-override')
+    const torrentStatus = $('#torrent-override-status')
+    const torrentBtn = $('#btn-manage-torrent')
+    
+    if (nostrCheckbox) nostrCheckbox.checked = nostrOverride
+    if (nostrStatus) nostrStatus.textContent = nostrOverride ? 'Using custom' : 'Using defaults'
+    if (nostrBtn) nostrBtn.style.display = nostrOverride ? 'inline-flex' : 'none'
+    
+    if (torrentCheckbox) torrentCheckbox.checked = torrentOverride
+    if (torrentStatus) torrentStatus.textContent = torrentOverride ? 'Using custom' : 'Using defaults'
+    if (torrentBtn) torrentBtn.style.display = torrentOverride ? 'inline-flex' : 'none'
+  }
+  
+  function renderP2PManageList(items) {
+    const list = $('#p2p-manage-list')
     if (!list) return
-    list.innerHTML = trackers.map((url, i) => `
-      <div class="relay-item">
-        <span>${url}</span>
-        <button class="btn btn-ghost btn-sm" data-remove-tracker="${i}">✕</button>
+    if (items.length === 0) {
+      list.innerHTML = '<p class="hint" style="text-align:center;padding:20px 0">No servers configured</p>'
+      return
+    }
+    list.innerHTML = items.map((url, i) => `
+      <div class="relay-item" style="margin-bottom:4px">
+        <span style="font-size:.8rem">${url}</span>
+        <button class="btn btn-ghost btn-sm" data-remove-p2p="${i}" style="padding:2px 8px">✕</button>
       </div>
     `).join('')
   }
-
-  $('#btn-add-tracker')?.addEventListener('click', async () => {
-    const url = $('#input-tracker-url').value.trim()
-    if (!url || !url.startsWith('wss://')) { toast('Invalid tracker URL (must start with wss://)', 'error'); return }
-    const trackers = getTorrentTrackers()
-    if (!trackers.includes(url)) {
-      trackers.push(url)
-      await setTorrentTrackers(trackers)
-      renderTorrentTrackers()
-      $('#input-tracker-url').value = ''
-      toast('Tracker added', 'success')
+  
+  function openP2PModal(type) {
+    p2pManageType = type
+    const title = $('#p2p-manage-title')
+    const input = $('#input-p2p-url')
+    const csvInput = $('#input-p2p-csv')
+    
+    if (type === 'nostr') {
+      if (title) title.textContent = 'Manage Nostr Relays'
+      if (input) input.placeholder = 'wss://relay.example.com'
+      renderP2PManageList(getNostrRelays())
+    } else {
+      if (title) title.textContent = 'Manage Torrent Trackers'
+      if (input) input.placeholder = 'wss://tracker.example.com'
+      renderP2PManageList(getTorrentTrackers())
     }
-  })
-
-  on('[data-remove-tracker]', 'click', async (e, el) => {
-    const idx = parseInt(el.dataset.removeTracker)
-    const trackers = getTorrentTrackers()
-    trackers.splice(idx, 1)
-    await setTorrentTrackers(trackers)
-    renderTorrentTrackers()
-  })
-
-  // Nostr relays
-  function renderNostrRelays() {
-    const relays = getNostrRelays()
-    const list = $('#nostr-relays-list')
-    if (!list) return
-    list.innerHTML = relays.map((url, i) => `
-      <div class="relay-item">
-        <span>${url}</span>
-        <button class="btn btn-ghost btn-sm" data-remove-nostr="${i}">✕</button>
-      </div>
-    `).join('')
+    
+    if (input) input.value = ''
+    if (csvInput) csvInput.value = ''
+    showModal('modal-p2p-manage')
   }
-
-  $('#btn-add-nostr')?.addEventListener('click', async () => {
-    const url = $('#input-nostr-url').value.trim()
-    if (!url || !url.startsWith('wss://')) { toast('Invalid relay URL (must start with wss://)', 'error'); return }
-    const relays = getNostrRelays()
-    if (!relays.includes(url)) {
-      relays.push(url)
-      await setNostrRelays(relays)
-      renderNostrRelays()
-      $('#input-nostr-url').value = ''
-      toast('Nostr relay added', 'success')
+  
+  $('#toggle-nostr-override')?.addEventListener('change', (e) => {
+    setNostrOverride(e.target.checked)
+    renderP2PToggles()
+  })
+  
+  $('#toggle-torrent-override')?.addEventListener('change', (e) => {
+    setTorrentOverride(e.target.checked)
+    renderP2PToggles()
+  })
+  
+  $('#btn-manage-nostr')?.addEventListener('click', () => openP2PModal('nostr'))
+  $('#btn-manage-torrent')?.addEventListener('click', () => openP2PModal('torrent'))
+  
+  $('#btn-p2p-add')?.addEventListener('click', () => {
+    const input = $('#input-p2p-url')
+    const url = input?.value?.trim()
+    if (!url || !url.startsWith('wss://')) {
+      toast('URL must start with wss://', 'error')
+      return
+    }
+    
+    const items = p2pManageType === 'nostr' ? getNostrRelays() : getTorrentTrackers()
+    if (!items.includes(url)) {
+      items.push(url)
+      renderP2PManageList(items)
+      input.value = ''
     }
   })
-
-  on('[data-remove-nostr]', 'click', async (e, el) => {
-    const idx = parseInt(el.dataset.removeNostr)
-    const relays = getNostrRelays()
-    relays.splice(idx, 1)
-    await setNostrRelays(relays)
-    renderNostrRelays()
+  
+  on('[data-remove-p2p]', 'click', (e, el) => {
+    const idx = parseInt(el.dataset.removeP2p)
+    const items = p2pManageType === 'nostr' ? getNostrRelays() : getTorrentTrackers()
+    items.splice(idx, 1)
+    renderP2PManageList(items)
   })
-
-  // Render P2P settings when settings view is shown
+  
+  $('#btn-p2p-save')?.addEventListener('click', async () => {
+    const csvInput = $('#input-p2p-csv')
+    const csvText = csvInput?.value?.trim()
+    
+    let items = p2pManageType === 'nostr' ? getNostrRelays() : getTorrentTrackers()
+    
+    // Parse CSV/import if provided
+    if (csvText) {
+      const lines = csvText.split(/[\n,]/).map(s => s.trim()).filter(s => s.startsWith('wss://'))
+      for (const url of lines) {
+        if (!items.includes(url)) items.push(url)
+      }
+    }
+    
+    if (p2pManageType === 'nostr') {
+      await setNostrRelays(items)
+    } else {
+      await setTorrentTrackers(items)
+    }
+    
+    hideModal('modal-p2p-manage')
+    toast('Saved', 'success')
+  })
+  
+  $('#btn-p2p-cancel')?.addEventListener('click', () => hideModal('modal-p2p-manage'))
+  
   $('#btn-settings')?.addEventListener('click', () => {
-    renderNostrRelays()
-    renderTorrentTrackers()
+    const identity = getIdentity()
+    if (identity) $('#settings-username').value = identity.username
+    renderRelays(getRelays(currentRoomCode || ''))
+    renderSettingsRecovery([], false)
+    renderP2PToggles()
+    showView('settings')
   })
 
   $('#btn-theme-dark')?.addEventListener('click', () => setTheme('dark'))

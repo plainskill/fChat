@@ -8,6 +8,8 @@ const RELAYS_KEY = 'fchat_relays'
 const RELAY_USAGE_KEYS = 'fchat_relay_usage_keys'
 const TORRENT_TRACKERS_KEY = 'fchat_torrent_trackers'
 const NOSTR_RELAYS_KEY = 'fchat_nostr_relays'
+const NOSTR_OVERRIDE_KEY = 'fchat_nostr_override'
+const TORRENT_OVERRIDE_KEY = 'fchat_torrent_override'
 
 let currentIdentity = null
 let roomsLock = Promise.resolve()
@@ -268,26 +270,28 @@ export async function syncRoomsFromIndexedDB() {
   return rooms
 }
 
-// Default signaling servers
-const DEFAULT_TORRENT_TRACKERS = [
-  'wss://tracker.openwebtorrent.com',
-  'wss://tracker.webtorrent.dev'
-]
+export function getNostrOverride() {
+  return localStorage.getItem(NOSTR_OVERRIDE_KEY) === 'true'
+}
 
-const DEFAULT_NOSTR_RELAYS = [
-  'wss://relay.damus.io',
-  'wss://nos.lol',
-  'wss://relay.snort.social',
-  'wss://nostr.wine',
-  'wss://relay.mutinywallet.com'
-]
+export function setNostrOverride(enabled) {
+  localStorage.setItem(NOSTR_OVERRIDE_KEY, enabled ? 'true' : 'false')
+}
+
+export function getTorrentOverride() {
+  return localStorage.getItem(TORRENT_OVERRIDE_KEY) === 'true'
+}
+
+export function setTorrentOverride(enabled) {
+  localStorage.setItem(TORRENT_OVERRIDE_KEY, enabled ? 'true' : 'false')
+}
 
 export function getTorrentTrackers() {
   try {
     const stored = JSON.parse(localStorage.getItem(TORRENT_TRACKERS_KEY))
-    return stored && stored.length > 0 ? stored : DEFAULT_TORRENT_TRACKERS
+    return stored || []
   } catch {
-    return DEFAULT_TORRENT_TRACKERS
+    return []
   }
 }
 
@@ -304,9 +308,9 @@ export async function setTorrentTrackers(trackers) {
 export function getNostrRelays() {
   try {
     const stored = JSON.parse(localStorage.getItem(NOSTR_RELAYS_KEY))
-    return stored && stored.length > 0 ? stored : DEFAULT_NOSTR_RELAYS
+    return stored || []
   } catch {
-    return DEFAULT_NOSTR_RELAYS
+    return []
   }
 }
 

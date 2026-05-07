@@ -8,7 +8,7 @@ const result = await esbuild.build({
   bundle: true,
   format: 'esm',
   target: 'es2020',
-  external: ['trystero/torrent', 'marked', 'dompurify', '@trystero-p2p/nostr', '@trystero-p2p/torrent', '@trystero-p2p/ipfs'],
+  external: ['trystero/torrent', 'marked', 'dompurify', '@trystero-p2p/nostr', '@trystero-p2p/torrent'],
   write: false,
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,

@@ -1,4 +1,4 @@
-import { getTorrentTrackers, getNostrRelays } from './identity.js'
+import { getTorrentTrackers, getNostrRelays, getNostrOverride, getTorrentOverride } from './identity.js'
 
 export let currentRoom = null
 export let connectedPeers = new Map()
@@ -14,20 +14,22 @@ let onPeerLeaveCb = null
 export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave) {
   selfId = crypto.randomUUID()
   
-  // Get configured signaling servers
-  const nostrRelays = getNostrRelays()
-  const torrentTrackers = getTorrentTrackers()
+  const nostrOverride = getNostrOverride()
+  const torrentOverride = getTorrentOverride()
+  const customNostrRelays = nostrOverride ? getNostrRelays() : []
+  const customTorrentTrackers = torrentOverride ? getTorrentTrackers() : []
   
-  // Try all three strategies in parallel for maximum reliability
-  let nostrRoom = null, torrentRoom = null, ipfsRoom = null, primarySend = null
+  let nostrRoom = null, torrentRoom = null, primarySend = null
   
   // Try Nostr (decentralized, most reliable default network)
+  // Uses Trystero's curated 57 relays (picks 5) when no override
   try {
     const trysteroNostr = await import('@trystero-p2p/nostr')
-    nostrRoom = trysteroNostr.joinRoom(
-      { appId: APP_ID, relayConfig: { urls: nostrRelays, redundancy: 3 } },
-      topic
-    )
+    const config = { appId: APP_ID }
+    if (customNostrRelays.length > 0) {
+      config.relayConfig = { urls: customNostrRelays }
+    }
+    nostrRoom = trysteroNostr.joinRoom(config, topic)
     const [send, onMessage] = nostrRoom.makeAction('msg')
     primarySend = send
     onMessage(onPeerMessage)
@@ -47,12 +49,14 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   }
   
   // Try Torrent (decentralized, battle-tested)
+  // Uses Trystero's curated 4 trackers when no override
   try {
     const trysteroTorrent = await import('@trystero-p2p/torrent')
-    torrentRoom = trysteroTorrent.joinRoom(
-      { appId: APP_ID, relayConfig: { urls: torrentTrackers, redundancy: 2 } },
-      topic
-    )
+    const config = { appId: APP_ID }
+    if (customTorrentTrackers.length > 0) {
+      config.relayConfig = { urls: customTorrentTrackers }
+    }
+    torrentRoom = trysteroTorrent.joinRoom(config, topic)
     
     if (!primarySend) {
       const [send, onMessage] = torrentRoom.makeAction('msg')
@@ -83,49 +87,12 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
     console.warn('Torrent signaling unavailable:', e.message)
   }
   
-  // Try IPFS (decentralized, uses Waku network internally - no relayConfig needed)
-  try {
-    const trysteroIpfs = await import('@trystero-p2p/ipfs')
-    ipfsRoom = trysteroIpfs.joinRoom(
-      { appId: APP_ID },
-      topic
-    )
-    
-    if (!primarySend) {
-      const [send, onMessage] = ipfsRoom.makeAction('msg')
-      primarySend = send
-      onMessage(onPeerMessage)
-      
-      ipfsRoom.onPeerJoin(peerId => {
-        if (!connectedPeers.has(peerId)) {
-          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'ipfs' })
-          if (onPeerJoinCb) onPeerJoinCb(peerId)
-        }
-      })
-      ipfsRoom.onPeerLeave(peerId => {
-        connectedPeers.delete(peerId)
-        if (onPeerLeaveCb) onPeerLeaveCb(peerId)
-      })
-    } else {
-      const [, onMessage] = ipfsRoom.makeAction('msg')
-      onMessage(onPeerMessage)
-      ipfsRoom.onPeerJoin(peerId => {
-        if (!connectedPeers.has(peerId)) {
-          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'ipfs' })
-          if (onPeerJoinCb) onPeerJoinCb(peerId)
-        }
-      })
-    }
-  } catch (e) {
-    console.warn('IPFS signaling unavailable:', e.message)
-  }
-  
   if (!primarySend) {
     throw new Error('No signaling available - check network settings')
   }
   
   sendFn = primarySend
-  trysteroRoom = nostrRoom || torrentRoom || ipfsRoom
+  trysteroRoom = nostrRoom || torrentRoom
   currentRoom = code
   
   return trysteroRoom

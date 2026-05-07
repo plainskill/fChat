@@ -446,21 +446,33 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
         </div>
         <div class="settings-section">
           <h3>P2P Signaling</h3>
-          <p class="hint" style="margin-bottom:12px">Configure signaling servers for peer discovery. Nostr, Torrent, and IPFS all run in parallel. IPFS uses the Waku network automatically.</p>
+          <p class="hint" style="margin-bottom:12px">By default, fChat uses Trystero's curated relays: 57 Nostr relays (picks 5) and 4 WebTorrent trackers. Override to specify your own.</p>
           
-          <h4 style="margin:0 0 8px;font-size:.85rem">🐦 Nostr Relays</h4>
-          <div id="nostr-relays-list" class="relay-list" style="margin-bottom:8px"></div>
-          <div class="input-row" style="margin-bottom:12px">
-            <input type="text" id="input-nostr-url" class="input" placeholder="wss://relay.example.com">
-            <button id="btn-add-nostr" class="btn btn-secondary btn-sm">Add</button>
-          </div>
-          
-          <h4 style="margin:0 0 8px;font-size:.85rem">🌊 WebTorrent Trackers</h4>
-          <div id="torrent-trackers-list" class="relay-list" style="margin-bottom:8px"></div>
-          <div class="input-row">
-            <input type="text" id="input-tracker-url" class="input" placeholder="wss://tracker.example.com">
-            <button id="btn-add-tracker" class="btn btn-secondary btn-sm">Add</button>
-          </div>
+          <details style="margin-top:8px">
+            <summary style="cursor:pointer;color:var(--text-secondary);font-size:.85rem;font-weight:600;margin-bottom:8px">Advanced</summary>
+            
+            <div style="margin-top:12px;padding:12px;background:var(--surface-2);border-radius:var(--radius);border:1px solid var(--border)">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+                <span style="font-size:.85rem">Override Nostr Relays</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="toggle-nostr-override" style="width:16px;height:16px">
+                  <span id="nostr-override-status" style="font-size:.75rem;color:var(--text-muted)">Using defaults</span>
+                </label>
+              </div>
+              <button id="btn-manage-nostr" class="btn btn-ghost btn-sm" style="display:none;margin-top:4px">Manage Nostr Relays</button>
+            </div>
+            
+            <div style="margin-top:12px;padding:12px;background:var(--surface-2);border-radius:var(--radius);border:1px solid var(--border)">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+                <span style="font-size:.85rem">Override Torrent Trackers</span>
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="toggle-torrent-override" style="width:16px;height:16px">
+                  <span id="torrent-override-status" style="font-size:.75rem;color:var(--text-muted)">Using defaults</span>
+                </label>
+              </div>
+              <button id="btn-manage-torrent" class="btn btn-ghost btn-sm" style="display:none;margin-top:4px">Manage Trackers</button>
+            </div>
+          </details>
         </div>
         <div class="settings-section danger">
           <h3>Danger Zone</h3>
@@ -537,6 +549,26 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
     </div>
   </div>
 
+  <div id="modal-p2p-manage" class="modal-overlay">
+    <div class="modal" style="max-width:480px">
+      <h3 id="p2p-manage-title">Manage Servers</h3>
+      <p class="hint" style="margin-bottom:12px">Add or remove server URLs. One per line or paste CSV.</p>
+      <div id="p2p-manage-list" style="max-height:200px;overflow-y:auto;margin-bottom:12px"></div>
+      <div class="input-row" style="margin-bottom:8px">
+        <input type="text" id="input-p2p-url" class="input" placeholder="wss://...">
+        <button id="btn-p2p-add" class="btn btn-secondary btn-sm">Add</button>
+      </div>
+      <div class="form-group">
+        <label style="font-size:.75rem;color:var(--text-muted)">Or import from CSV/text:</label>
+        <textarea id="input-p2p-csv" class="input textarea" placeholder="wss://relay1.example.com&#10;wss://relay2.example.com" style="min-height:60px;font-size:.8rem;font-family:var(--mono)"></textarea>
+      </div>
+      <div class="btn-row" style="justify-content:flex-end">
+        <button id="btn-p2p-cancel" class="btn btn-ghost">Cancel</button>
+        <button id="btn-p2p-save" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toasts" class="toast-container"></div>
 </div>
 
@@ -546,7 +578,6 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
     "trystero/torrent": "https://esm.sh/trystero@0.20.0/torrent",
     "@trystero-p2p/nostr": "https://esm.sh/@trystero-p2p/nostr@0.24.0",
     "@trystero-p2p/torrent": "https://esm.sh/@trystero-p2p/torrent@0.24.0",
-    "@trystero-p2p/ipfs": "https://esm.sh/@trystero-p2p/ipfs@0.24.0",
     "marked": "https://esm.sh/marked@15.0.0",
     "dompurify": "https://esm.sh/dompurify@3.2.0"
   }
