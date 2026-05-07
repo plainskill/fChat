@@ -13,6 +13,8 @@ let onPeerLeaveCb = null
 
 export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave) {
   selfId = crypto.randomUUID()
+  onPeerJoinCb = onPeerJoin
+  onPeerLeaveCb = onPeerLeave
   
   const nostrOverride = getNostrOverride()
   const torrentOverride = getTorrentOverride()
