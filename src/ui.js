@@ -155,7 +155,7 @@ export function renderRoomStatus(status) {
   const parts = []
   if (status.memberCount !== undefined) parts.push(`<span class="status-item">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
   if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">🗳 ${Math.round(status.voteThreshold * 100)}% threshold</span>`)
-  if (status.encrypted) parts.push(`<span class="status-item"><span class="lock-icon">🔒</span> E2EE</span>`)
+  parts.push(`<span class="status-item"><span class="lock-icon">${status.encrypted ? '🔒' : '🔓'}</span> E2EE${status.encrypted ? '' : ' off'}</span>`)
   if (status.relayConnected) parts.push(`<span class="status-item"><span class="relay-icon">⚡</span> relay</span>`)
   el.innerHTML = parts.join('')
 }

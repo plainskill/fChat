@@ -679,8 +679,7 @@ async function handlePeerMessage(data, peerId) {
   if (data.type === 'config_update') {
     const senderPubkey = peerPubkeys.get(peerId) || data.author
     if (!senderPubkey) return
-    const allowList = currentRoomConfig?.allow_list || []
-    if (!allowList.includes(senderPubkey) && senderPubkey !== currentRoomConfig?.creator) return
+    if (senderPubkey !== currentRoomConfig?.creator) return
     if (data.sig && data.config) {
       const valid = await verifySignature(senderPubkey, data.sig, JSON.stringify(data.config))
       if (!valid) return
