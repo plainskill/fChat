@@ -539,6 +539,8 @@ async function handlePeerMessage(data, peerId) {
     return
   }
 
+  if (!isApproved) return
+
   if (data.type === 'sync' && data.messages) {
     const senderPubkey = peerPubkeys.get(peerId) || data.pubkey
     if (!senderPubkey) return
@@ -1401,7 +1403,7 @@ function renderProposalFields() {
     moderation: [
       { value: 'mute', label: 'Mute a member' }
     ],
-    meta: [
+    governance: [
       { value: 'change_threshold', label: 'Change vote threshold' }
     ]
   }
