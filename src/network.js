@@ -1,4 +1,4 @@
-import { getTorrentTrackers, getNostrRelays, getIpfsNodes } from './identity.js'
+import { getTorrentTrackers, getNostrRelays } from './identity.js'
 
 export let currentRoom = null
 export let connectedPeers = new Map()
@@ -17,16 +17,15 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   // Get configured signaling servers
   const nostrRelays = getNostrRelays()
   const torrentTrackers = getTorrentTrackers()
-  const ipfsNodes = getIpfsNodes()
   
   // Try all three strategies in parallel for maximum reliability
   let nostrRoom = null, torrentRoom = null, ipfsRoom = null, primarySend = null
   
-  // Try Nostr (decentralized, increasingly popular)
+  // Try Nostr (decentralized, most reliable default network)
   try {
     const trysteroNostr = await import('@trystero-p2p/nostr')
     nostrRoom = trysteroNostr.joinRoom(
-      { appId: APP_ID, relayConfig: { urls: nostrRelays } },
+      { appId: APP_ID, relayConfig: { urls: nostrRelays, redundancy: 3 } },
       topic
     )
     const [send, onMessage] = nostrRoom.makeAction('msg')
@@ -51,7 +50,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   try {
     const trysteroTorrent = await import('@trystero-p2p/torrent')
     torrentRoom = trysteroTorrent.joinRoom(
-      { appId: APP_ID, relayConfig: { urls: torrentTrackers } },
+      { appId: APP_ID, relayConfig: { urls: torrentTrackers, redundancy: 2 } },
       topic
     )
     
@@ -71,7 +70,6 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
         if (onPeerLeaveCb) onPeerLeaveCb(peerId)
       })
     } else {
-      // Also listen on torrent for extra peer discovery
       const [, onMessage] = torrentRoom.makeAction('msg')
       onMessage(onPeerMessage)
       torrentRoom.onPeerJoin(peerId => {
@@ -85,11 +83,11 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
     console.warn('Torrent signaling unavailable:', e.message)
   }
   
-  // Try IPFS (decentralized, well-established)
+  // Try IPFS (decentralized, uses Waku network internally - no relayConfig needed)
   try {
     const trysteroIpfs = await import('@trystero-p2p/ipfs')
     ipfsRoom = trysteroIpfs.joinRoom(
-      { appId: APP_ID, relayConfig: { urls: ipfsNodes } },
+      { appId: APP_ID },
       topic
     )
     
@@ -109,7 +107,6 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
         if (onPeerLeaveCb) onPeerLeaveCb(peerId)
       })
     } else {
-      // Also listen on IPFS for extra peer discovery
       const [, onMessage] = ipfsRoom.makeAction('msg')
       onMessage(onPeerMessage)
       ipfsRoom.onPeerJoin(peerId => {

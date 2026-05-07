@@ -446,7 +446,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
         </div>
         <div class="settings-section">
           <h3>P2P Signaling</h3>
-          <p class="hint" style="margin-bottom:12px">Configure signaling servers for peer discovery. All strategies run in parallel for maximum reliability.</p>
+          <p class="hint" style="margin-bottom:12px">Configure signaling servers for peer discovery. Nostr, Torrent, and IPFS all run in parallel. IPFS uses the Waku network automatically.</p>
           
           <h4 style="margin:0 0 8px;font-size:.85rem">🐦 Nostr Relays</h4>
           <div id="nostr-relays-list" class="relay-list" style="margin-bottom:8px"></div>
@@ -457,16 +457,9 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
           
           <h4 style="margin:0 0 8px;font-size:.85rem">🌊 WebTorrent Trackers</h4>
           <div id="torrent-trackers-list" class="relay-list" style="margin-bottom:8px"></div>
-          <div class="input-row" style="margin-bottom:12px">
+          <div class="input-row">
             <input type="text" id="input-tracker-url" class="input" placeholder="wss://tracker.example.com">
             <button id="btn-add-tracker" class="btn btn-secondary btn-sm">Add</button>
-          </div>
-          
-          <h4 style="margin:0 0 8px;font-size:.85rem">🪐 IPFS Nodes</h4>
-          <div id="ipfs-nodes-list" class="relay-list" style="margin-bottom:8px"></div>
-          <div class="input-row">
-            <input type="text" id="input-ipfs-url" class="input" placeholder="wss://node.example.com">
-            <button id="btn-add-ipfs" class="btn btn-secondary btn-sm">Add</button>
           </div>
         </div>
         <div class="settings-section danger">

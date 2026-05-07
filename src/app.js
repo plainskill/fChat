@@ -1,6 +1,6 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, formatUserDisplay, sha256 } from './utils.js'
 import { showView, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderHome, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, autoResizeTextarea, setTheme, confirm, initConfirmHandler } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getIpfsNodes, setIpfsNodes } from './identity.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays } from './identity.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
 import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig } from './room.js'
@@ -1258,45 +1258,10 @@ async function wireEvents() {
     renderNostrRelays()
   })
 
-  // IPFS nodes
-  function renderIpfsNodes() {
-    const nodes = getIpfsNodes()
-    const list = $('#ipfs-nodes-list')
-    if (!list) return
-    list.innerHTML = nodes.map((url, i) => `
-      <div class="relay-item">
-        <span>${url}</span>
-        <button class="btn btn-ghost btn-sm" data-remove-ipfs="${i}">✕</button>
-      </div>
-    `).join('')
-  }
-
-  $('#btn-add-ipfs')?.addEventListener('click', async () => {
-    const url = $('#input-ipfs-url').value.trim()
-    if (!url || !url.startsWith('wss://')) { toast('Invalid IPFS node URL (must start with wss://)', 'error'); return }
-    const nodes = getIpfsNodes()
-    if (!nodes.includes(url)) {
-      nodes.push(url)
-      await setIpfsNodes(nodes)
-      renderIpfsNodes()
-      $('#input-ipfs-url').value = ''
-      toast('IPFS node added', 'success')
-    }
-  })
-
-  on('[data-remove-ipfs]', 'click', async (e, el) => {
-    const idx = parseInt(el.dataset.removeIpfs)
-    const nodes = getIpfsNodes()
-    nodes.splice(idx, 1)
-    await setIpfsNodes(nodes)
-    renderIpfsNodes()
-  })
-
   // Render P2P settings when settings view is shown
   $('#btn-settings')?.addEventListener('click', () => {
     renderNostrRelays()
     renderTorrentTrackers()
-    renderIpfsNodes()
   })
 
   $('#btn-theme-dark')?.addEventListener('click', () => setTheme('dark'))
