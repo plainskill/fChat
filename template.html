@@ -64,7 +64,10 @@ code,pre,.mono{font-family:var(--mono);font-size:12px}
 .sidebar-user-key{font-size:.6rem;color:var(--text-muted);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 .main-content{flex:1;display:flex;flex-direction:column;overflow:hidden;position:relative;min-width:0}
-.content-empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-muted);font-size:.85rem;background-image:radial-gradient(circle,var(--border) .5px,transparent .5px);background-size:20px 20px}
+.content-empty{flex:1;display:flex;align-items:center;justify-content:center;background-image:radial-gradient(circle,var(--border) .5px,transparent .5px);background-size:20px 20px}
+.content-empty-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:32px 48px;text-align:center;animation:fadeUp .2s ease}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.content-empty-card p{color:var(--text-secondary);font-size:.85rem;margin:0}
 .content-view{display:none;flex-direction:column;height:100%;flex:1}
 .content-view.active{display:flex}
 
@@ -274,7 +277,11 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
   </aside>
 
   <main id="main-content" class="main-content">
-    <div id="content-empty" class="content-empty">Select a room or create one</div>
+    <div id="content-empty" class="content-empty">
+      <div class="content-empty-card">
+        <p>Select a room to get started</p>
+      </div>
+    </div>
 
     <section id="view-room" class="content-view">
       <div id="approval-overlay" class="approval-overlay" style="display:none">
