@@ -930,10 +930,22 @@ async function wireEvents() {
     roomList.addEventListener('click', async (e) => {
       const leaveBtn = e.target.closest('.room-leave-btn')
       if (leaveBtn) {
+        e.stopPropagation()
+        e.preventDefault()
         const code = leaveBtn.dataset.leaveRoom
         if (code) {
-          const ok = await confirm('Leave room?', 'You will be removed from this room and will need to request to join again.')
+          const room = getRooms().find(r => r.code === code)
+          const isPending = room?.status === 'pending'
+          const msg = isPending 
+            ? 'This will cancel your join request and remove the room. You can rejoin later.'
+            : 'You will be removed from this room and will need to request to join again.'
+          const ok = await confirm('Leave room?', msg)
           if (!ok) return
+          // If currently in this room, leave it first
+          if (currentRoomCode === code) {
+            if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
+            await leaveRoom()
+          }
           await removeRoom(code)
           const identity = getIdentity()
           if (identity) renderHome(identity, getRooms())
