@@ -1144,6 +1144,7 @@ async function wireEvents() {
   })
 
   $('#btn-back-home')?.addEventListener('click', () => showHome())
+  $('#btn-back-settings')?.addEventListener('click', () => showHome())
 
   $('#btn-update-username')?.addEventListener('click', async () => {
     const name = $('#settings-username').value.trim()
