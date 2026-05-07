@@ -460,11 +460,12 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'join_approved') {
+    const wasAlreadyApproved = isApproved
     isApproved = true
     if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
     const el = document.getElementById('approval-overlay')
     if (el) el.style.display = 'none'
-    toast('You\'ve been approved! Welcome to the room.', 'success')
+    if (!wasAlreadyApproved) toast('You\'ve been approved! Welcome to the room.', 'success')
     if (data.messages) {
       let newCount = 0
       for (const msg of data.messages) {
@@ -646,6 +647,7 @@ async function handlePeerMessage(data, peerId) {
         const result = tallyVotes(proposal, getApprovedMemberCount())
         if (result.passed) {
           proposal.resolved = true
+          await saveProposal(currentRoomCode, proposal)
           await applyProposal(proposal)
           pendingProposals = pendingProposals.filter(p => p.id !== proposal.id)
           const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_passed', {
@@ -656,6 +658,7 @@ async function handlePeerMessage(data, peerId) {
           renderActiveProposals()
         } else if (result.failed) {
           proposal.resolved = true
+          await saveProposal(currentRoomCode, proposal)
           pendingProposals = pendingProposals.filter(p => p.id !== proposal.id)
           if (proposal.action === 'join' && proposal.payload?.pubkey) {
             for (const [pid, pk] of peerPubkeys) {
@@ -1523,6 +1526,7 @@ async function handleVote(proposalId, approve) {
   const result = tallyVotes(proposal, getApprovedMemberCount())
   if (result.passed) {
     proposal.resolved = true
+    await saveProposal(currentRoomCode, proposal)
     await applyProposal(proposal)
     pendingProposals = pendingProposals.filter(p => p.id !== proposalId)
     const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_passed', {
@@ -1534,6 +1538,7 @@ async function handleVote(proposalId, approve) {
     toast('Vote passed: ' + proposal.summary, 'success')
   } else if (result.failed) {
     proposal.resolved = true
+    await saveProposal(currentRoomCode, proposal)
     pendingProposals = pendingProposals.filter(p => p.id !== proposalId)
     if (proposal.action === 'join' && proposal.payload?.pubkey) {
       for (const [pid, pk] of peerPubkeys) {
