@@ -939,7 +939,7 @@ async function evaluateConfigConsensus() {
     const bestGroup = groups.get(bestHash)
     const identity = getIdentity()
     const isCreator = identity?.pubkey === currentRoomConfig?.creator
-    if (isCreator || confirm(
+    if (isCreator || await confirm(
       'Config mismatch detected',
       `${bestWeight} peer(s) report a different room config. Your current config may be tampered.\n\nAdopt the majority config?`
     )) {

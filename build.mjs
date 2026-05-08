@@ -10,7 +10,9 @@ const result = await esbuild.build({
   target: 'es2020',
   external: ['trystero/torrent', 'marked', 'dompurify', '@trystero-p2p/nostr', '@trystero-p2p/torrent'],
   write: false,
-  minify: !isDev,
+  minifyWhitespace: !isDev,
+  minifySyntax: !isDev,
+  minifyIdentifiers: false,
   sourcemap: isDev ? 'inline' : false,
 })
 
