@@ -7,7 +7,7 @@ const IMMUTABLE_FIELDS = new Set(['creator'])
 const CONFIG_MERGE_WHITELIST = new Set([
   'name', 'encrypted', 'vote_threshold', 'standard_expiry_ms', 'quick_expiry_ms',
   'max_msg_length', 'proposal_cooldown', 'max_proposals', 'ban_list', 'muted_list',
-  'proposal_ban_list', 'allow_list', 'message_rate_limit'
+  'proposal_ban_list', 'allow_list', 'message_rate_limit', 'config_version'
 ])
 
 const DEFAULT_CONFIG = {
@@ -26,7 +26,8 @@ const DEFAULT_CONFIG = {
   moderators: [],
   allow_list: [],
   creator: '',
-  message_rate_limit: { count: 10, window_ms: 10000 }
+  message_rate_limit: { count: 10, window_ms: 10000 },
+  config_version: 0
 }
 
 const lastMessageIds = new Map()
@@ -137,6 +138,18 @@ export async function updateConfig(roomCode, changes, _authSource) {
   }
   await saveConfig(roomCode, config)
   return config
+}
+
+export async function incrementConfigVersion(roomCode) {
+  const config = await getConfig(roomCode) || getDefaultConfig()
+  config.config_version = (config.config_version || 0) + 1
+  await saveConfig(roomCode, config)
+  return config
+}
+
+export async function computeConfigHash(config) {
+  const canonical = JSON.stringify(config, Object.keys(config).sort())
+  return sha256(canonical)
 }
 
 export async function getMessagesSince(roomCode, sinceTs) {
