@@ -92,6 +92,7 @@ function showHome() {
   if (!identity) return
   renderSidebar(identity, getRooms())
   showView('room')
+  hideOverlay()
   currentRoomCode = null
   currentRoomConfig = null
   showEmptyState(true)
@@ -1126,8 +1127,8 @@ async function wireEvents() {
 
   $('#btn-saved-phrase')?.addEventListener('click', () => {
     pendingMnemonic = null
-    renderSidebar(getIdentity(), getRooms())
     hideOverlay()
+    showHome()
   })
 
   $('#btn-copy-phrase')?.addEventListener('click', () => {
