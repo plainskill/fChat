@@ -167,9 +167,14 @@ export function renderRoomStatus(status) {
   if (status.configVerified === true) parts.push(`<span class="status-item" style="color:var(--success)">✓ config verified</span>`)
   else if (status.configVerified === false && status.memberCount > 1) parts.push(`<span class="status-item" style="color:var(--warning)">⚠ config unverified</span>`)
   el.innerHTML = parts.join('')
-  $('#status-member-count')?.addEventListener('click', () => {
-    const btn = $('#btn-members')
-    if (btn) btn.click()
+}
+
+export function initRoomStatusClickHandlers() {
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('#status-member-count')) {
+      const btn = document.querySelector('#btn-members')
+      if (btn) btn.click()
+    }
   })
 }
 
