@@ -28,6 +28,7 @@ let seenMessageIds = new Set()
 let resolvedProposalIds = new Set()
 let voteProcessingLock = Promise.resolve()
 let configVerified = false
+let p2pConnected = false
 let configConsensusResponses = new Map()
 let configConsensusTimer = null
 const MAX_SYNC_MESSAGES = 500
@@ -78,6 +79,22 @@ async function boot() {
 
   wireEvents()
   initMarkdown()
+}
+
+function updateApprovalOverlay() {
+  const title = document.querySelector('#approval-overlay p[style*="font-weight:600"]')
+  const hint = document.querySelector('#approval-overlay .hint')
+  if (!title || !hint) return
+  if (!p2pConnected) {
+    title.textContent = 'Connecting to Network'
+    hint.textContent = 'Establishing P2P connection...'
+  } else if (getPeerCount() === 0) {
+    title.textContent = 'Searching for Peers'
+    hint.textContent = 'Connected to network. Looking for room members...'
+  } else {
+    title.textContent = 'Waiting for Approval'
+    hint.textContent = 'Room members are voting on your join request.'
+  }
 }
 
 function showEmptyState(show) {
@@ -195,13 +212,17 @@ async function enterRoom(code) {
   }
 
   joinExpiryTimer = null
+  p2pConnected = false
+  updateApprovalOverlay()
 
   try {
     await joinRoom(currentRoomCode, topic, handlePeerMessage, handlePeerJoin, handlePeerLeave)
+    p2pConnected = true
+    updateApprovalOverlay()
     if (wasApproved) toast('Connected to room', 'success')
-    else toast('Connected — waiting for approval', 'info')
+    else updateApprovalOverlay()
   } catch (e) {
-    toast('P2P connecting — peers will appear when they join', 'info')
+    updateApprovalOverlay()
   }
 
   const relays = getRelays(currentRoomCode)
@@ -318,9 +339,11 @@ async function filterValidVotes(votes) {
 }
 
 async function handlePeerJoin(peerId) {
-  if (!isApproved) return
+  if (!isApproved) {
+    updateApprovalOverlay()
+  }
   const identity = getIdentity()
-  if (!identity) return
+  if (!identity || !isApproved) return
 
   const nonce = (await sha256('challenge' + peerId + Date.now() + Array.from(secureRandomBytes(16)).map(b => b.toString(16).padStart(2, '0')).join(''))).slice(0, 32)
   pendingJoins.set(peerId, { nonce, ts: Date.now() })
@@ -339,6 +362,7 @@ async function handlePeerLeave(peerId) {
   pendingJoins.delete(peerId)
 
   refreshRoomStatus()
+  if (!isApproved) updateApprovalOverlay()
 }
 
 async function handlePeerMessage(data, peerId) {
