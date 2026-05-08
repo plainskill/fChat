@@ -270,17 +270,24 @@ export function renderMessages(messages, identity) {
   area.scrollTop = area.scrollHeight
 }
 
-export function renderMembers(members, identity) {
+export function renderMembers(members, identity, status = {}) {
+  const mutedList = status.mutedList || []
+  const proposalBanList = status.proposalBanList || []
   const list = $('#members-list')
   list.innerHTML = members.map(m => {
     const isSelf = m.pubkey === identity?.pubkey
     const username = isSelf ? identity.username : (m.username || null)
     const shortKey = m.pubkey.slice(2, 6)
     const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}…`
+    const isMuted = mutedList.includes(m.pubkey)
+    const isProposalBanned = proposalBanList.some(b => b.pubkey === m.pubkey)
+    const badges = []
+    if (isMuted) badges.push('<span class="member-badge badge-muted">muted</span>')
+    if (isProposalBanned) badges.push('<span class="member-badge badge-propban">no proposals</span>')
     return `<div class="member-item" data-pubkey="${m.pubkey}" style="cursor:pointer">
       ${avatarHTML(m.pubkey, username || pubKeyShort(m.pubkey), 24)}
       <div class="member-info">
-        ${escapeHtml(displayName)}${isSelf ? ' <span class="member-you">(you)</span>' : ''}
+        ${escapeHtml(displayName)}${isSelf ? ' <span class="member-you">(you)</span>' : ''}${badges.length ? ' ' + badges.join(' ') : ''}
       </div>
     </div>`
   }).join('')

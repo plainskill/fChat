@@ -12,6 +12,10 @@ const NOSTR_RELAYS_KEY = 'fchat_nostr_relays'
 const NOSTR_OVERRIDE_KEY = 'fchat_nostr_override'
 const TORRENT_OVERRIDE_KEY = 'fchat_torrent_override'
 const ACCENT_COLOR_KEY = 'fchat_accent'
+const STUN_SERVERS_KEY = 'fchat_stun_servers'
+const STUN_OVERRIDE_KEY = 'fchat_stun_override'
+const TURN_SERVERS_KEY = 'fchat_turn_servers'
+const TURN_OVERRIDE_KEY = 'fchat_turn_override'
 
 const DEFAULT_ACCENT = '#8b5cf6'
 
@@ -341,19 +345,25 @@ export function setNostrOverride(enabled) {
 }
 
 export function getTorrentOverride() {
-  return localStorage.getItem(TORRENT_OVERRIDE_KEY) === 'true'
+  const stored = localStorage.getItem(TORRENT_OVERRIDE_KEY)
+  return stored === null ? true : stored === 'true'
 }
 
 export function setTorrentOverride(enabled) {
   localStorage.setItem(TORRENT_OVERRIDE_KEY, enabled ? 'true' : 'false')
 }
 
+const DEFAULT_TORRENT_TRACKERS = [
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.webtorrent.dev'
+]
+
 export function getTorrentTrackers() {
   try {
     const stored = JSON.parse(localStorage.getItem(TORRENT_TRACKERS_KEY))
-    return stored || []
+    return stored || DEFAULT_TORRENT_TRACKERS
   } catch {
-    return []
+    return DEFAULT_TORRENT_TRACKERS
   }
 }
 
@@ -384,4 +394,58 @@ export async function setNostrRelays(relays) {
       console.warn('localStorage quota exceeded')
     }
   }
+}
+
+export function getStunServers() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STUN_SERVERS_KEY))
+    return stored || []
+  } catch {
+    return []
+  }
+}
+
+export async function setStunServers(servers) {
+  try {
+    localStorage.setItem(STUN_SERVERS_KEY, JSON.stringify(servers))
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') {
+      console.warn('localStorage quota exceeded')
+    }
+  }
+}
+
+export function getStunOverride() {
+  return localStorage.getItem(STUN_OVERRIDE_KEY) === 'true'
+}
+
+export function setStunOverride(enabled) {
+  localStorage.setItem(STUN_OVERRIDE_KEY, enabled ? 'true' : 'false')
+}
+
+export function getTurnServers() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(TURN_SERVERS_KEY))
+    return stored || []
+  } catch {
+    return []
+  }
+}
+
+export async function setTurnServers(servers) {
+  try {
+    localStorage.setItem(TURN_SERVERS_KEY, JSON.stringify(servers))
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') {
+      console.warn('localStorage quota exceeded')
+    }
+  }
+}
+
+export function getTurnOverride() {
+  return localStorage.getItem(TURN_OVERRIDE_KEY) === 'true'
+}
+
+export function setTurnOverride(enabled) {
+  localStorage.setItem(TURN_OVERRIDE_KEY, enabled ? 'true' : 'false')
 }
