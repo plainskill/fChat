@@ -147,8 +147,21 @@ export async function incrementConfigVersion(roomCode) {
   return config
 }
 
+function deepSort(obj) {
+  if (Array.isArray(obj)) return obj.map(deepSort).sort((a, b) => {
+    const ja = JSON.stringify(a), jb = JSON.stringify(b)
+    return ja < jb ? -1 : ja > jb ? 1 : 0
+  })
+  if (obj !== null && typeof obj === 'object') {
+    const sorted = {}
+    for (const key of Object.keys(obj).sort()) sorted[key] = deepSort(obj[key])
+    return sorted
+  }
+  return obj
+}
+
 export async function computeConfigHash(config) {
-  const canonical = JSON.stringify(config, Object.keys(config).sort())
+  const canonical = JSON.stringify(deepSort(config))
   return sha256(canonical)
 }
 

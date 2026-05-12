@@ -17,7 +17,7 @@ const STUN_OVERRIDE_KEY = 'fchat_stun_override'
 const TURN_SERVERS_KEY = 'fchat_turn_servers'
 const TURN_OVERRIDE_KEY = 'fchat_turn_override'
 
-const DEFAULT_ACCENT = '#8b5cf6'
+const DEFAULT_ACCENT = '#9d8ec7'
 
 let currentIdentity = null
 let roomsLock = Promise.resolve()
@@ -286,6 +286,15 @@ export function clearAllData() {
   localStorage.removeItem(RELAYS_KEY)
   localStorage.removeItem(RELAY_USAGE_KEYS)
   localStorage.removeItem(ACCENT_COLOR_KEY)
+  localStorage.removeItem(STUN_SERVERS_KEY)
+  localStorage.removeItem(STUN_OVERRIDE_KEY)
+  localStorage.removeItem(TURN_SERVERS_KEY)
+  localStorage.removeItem(TURN_OVERRIDE_KEY)
+  localStorage.removeItem(TORRENT_TRACKERS_KEY)
+  localStorage.removeItem(NOSTR_RELAYS_KEY)
+  localStorage.removeItem(NOSTR_OVERRIDE_KEY)
+  localStorage.removeItem(TORRENT_OVERRIDE_KEY)
+  localStorage.removeItem('fchat_theme')
   const keysToRemove = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
@@ -337,12 +346,26 @@ export async function syncRoomsFromIndexedDB() {
 }
 
 export function getNostrOverride() {
-  return localStorage.getItem(NOSTR_OVERRIDE_KEY) === 'true'
+  const stored = localStorage.getItem(NOSTR_OVERRIDE_KEY)
+  return stored === null ? true : stored === 'true'
 }
 
 export function setNostrOverride(enabled) {
   localStorage.setItem(NOSTR_OVERRIDE_KEY, enabled ? 'true' : 'false')
 }
+
+const DEFAULT_NOSTR_RELAYS = [
+  'wss://relay.damus.io',
+  'wss://relay.nostr.band',
+  'wss://nostr.wine',
+  'wss://relay.snort.social',
+  'wss://nostr.mutinywallet.com',
+  'wss://relay.nostrich.de',
+  'wss://nostr.slothy.win',
+  'wss://nostr.azzamo.net',
+  'wss://purplerelay.com',
+  'wss://relay.mostr.pub'
+]
 
 export function getTorrentOverride() {
   const stored = localStorage.getItem(TORRENT_OVERRIDE_KEY)
@@ -380,9 +403,9 @@ export async function setTorrentTrackers(trackers) {
 export function getNostrRelays() {
   try {
     const stored = JSON.parse(localStorage.getItem(NOSTR_RELAYS_KEY))
-    return stored || []
+    return stored || DEFAULT_NOSTR_RELAYS
   } catch {
-    return []
+    return DEFAULT_NOSTR_RELAYS
   }
 }
 

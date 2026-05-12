@@ -30,7 +30,7 @@ function buildIceServers() {
     servers.push({ urls: 'stun:stun.nextcloud.com:443' })
   }
 
-if (turnOverride && turnServers.length > 0) {
+  if (turnOverride && turnServers.length > 0) {
     for (const turnServer of turnServers) {
       const url = typeof turnServer === 'string' ? turnServer : turnServer?.url
       if (!url) continue
@@ -39,31 +39,16 @@ if (turnOverride && turnServers.length > 0) {
       if (turnServer?.credential) server.credential = turnServer.credential
       servers.push(server)
     }
-  } else if (!turnOverride) {
-    servers.push({ urls: 'turn:freeturn.net:3478', username: 'free', credential: 'free' })
-    servers.push({ urls: 'turns:freeturn.net:5349', username: 'free', credential: 'free' })
   }
 
   return servers
 }
 
-const DEFAULT_ICE_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:stun3.l.google.com:19302' },
-  { urls: 'stun:stun4.l.google.com:19302' },
-  { urls: 'stun:stun.stunprotocol.org:3478' },
-  { urls: 'stun:stun.nextcloud.com:443' },
-  { urls: 'turn:freeturn.net:3478', username: 'free', credential: 'free' },
-  { urls: 'turns:freeturn.net:5349', username: 'free', credential: 'free' }
-]
-
-const RTC_CONFIG = { iceServers: DEFAULT_ICE_SERVERS }
-let trysteroRoom = null
 let nostrRoom = null
 let torrentRoom = null
-let sendFn = null
+let nostrSend = null
+let torrentSend = null
+let trysteroRoom = null
 let onPeerJoinCb = null
 let onPeerLeaveCb = null
 
@@ -72,6 +57,12 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   onPeerJoinCb = onPeerJoin
   onPeerLeaveCb = onPeerLeave
 
+  if (nostrRoom) { try { nostrRoom.leave() } catch {} nostrRoom = null }
+  if (torrentRoom) { try { torrentRoom.leave() } catch {} torrentRoom = null }
+  nostrSend = null
+  torrentSend = null
+  connectedPeers.clear()
+
   const rtcConfig = { iceServers: buildIceServers() }
 
   const nostrOverride = getNostrOverride()
@@ -79,10 +70,6 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   const customNostrRelays = nostrOverride ? getNostrRelays() : []
   const customTorrentTrackers = torrentOverride ? getTorrentTrackers() : []
 
-  let nostrRoom = null, torrentRoom = null, primarySend = null
-
-  // Try Nostr (decentralized, most reliable default network)
-  // Uses Trystero's curated 57 relays (picks 5) when no override
   try {
     const trysteroNostr = await import('@trystero-p2p/nostr')
     const config = { appId: APP_ID, rtcConfig }
@@ -91,9 +78,9 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
     }
     nostrRoom = trysteroNostr.joinRoom(config, topic)
     const [send, onMessage] = nostrRoom.makeAction('msg')
-    primarySend = send
+    nostrSend = send
     onMessage(onPeerMessage)
-    
+
     nostrRoom.onPeerJoin(peerId => {
       if (!connectedPeers.has(peerId)) {
         connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'nostr' })
@@ -107,9 +94,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   } catch (e) {
     console.warn('Nostr signaling unavailable:', e.message)
   }
-  
-  // Try Torrent (decentralized, battle-tested)
-  // Uses Trystero's curated 4 trackers when no override
+
   try {
     const trysteroTorrent = await import('@trystero-p2p/torrent')
     const config = { appId: APP_ID, rtcConfig }
@@ -117,77 +102,77 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
       config.relayConfig = { urls: customTorrentTrackers }
     }
     torrentRoom = trysteroTorrent.joinRoom(config, topic)
-    
-    if (!primarySend) {
-      const [send, onMessage] = torrentRoom.makeAction('msg')
-      primarySend = send
-      onMessage(onPeerMessage)
-      
-      torrentRoom.onPeerJoin(peerId => {
-        if (!connectedPeers.has(peerId)) {
-          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
-          if (onPeerJoinCb) onPeerJoinCb(peerId)
-        }
-      })
-      torrentRoom.onPeerLeave(peerId => {
-        connectedPeers.delete(peerId)
-        if (onPeerLeaveCb) onPeerLeaveCb(peerId)
-      })
-    } else {
-      const [, onMessage] = torrentRoom.makeAction('msg')
-      onMessage(onPeerMessage)
-      torrentRoom.onPeerJoin(peerId => {
-        if (!connectedPeers.has(peerId)) {
-          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
-          if (onPeerJoinCb) onPeerJoinCb(peerId)
-        }
-      })
-    }
+    const [send, onMessage] = torrentRoom.makeAction('msg')
+    torrentSend = send
+    onMessage(onPeerMessage)
+
+    torrentRoom.onPeerJoin(peerId => {
+      if (!connectedPeers.has(peerId)) {
+        connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
+        if (onPeerJoinCb) onPeerJoinCb(peerId)
+      }
+    })
+    torrentRoom.onPeerLeave(peerId => {
+      connectedPeers.delete(peerId)
+      if (onPeerLeaveCb) onPeerLeaveCb(peerId)
+    })
   } catch (e) {
     console.warn('Torrent signaling unavailable:', e.message)
   }
-  
-  if (!primarySend) {
+
+  if (!nostrSend && !torrentSend) {
     throw new Error('No signaling available - check network settings')
   }
-  
-  sendFn = primarySend
+
   trysteroRoom = nostrRoom || torrentRoom
   currentRoom = code
-  
+
   return trysteroRoom
 }
 
 export async function leaveRoom() {
   if (nostrRoom) {
-    nostrRoom.leave()
+    try { nostrRoom.leave() } catch {}
     nostrRoom = null
   }
   if (torrentRoom) {
-    torrentRoom.leave()
+    try { torrentRoom.leave() } catch {}
     torrentRoom = null
   }
+  nostrSend = null
+  torrentSend = null
   trysteroRoom = null
-  sendFn = null
   onPeerJoinCb = null
   onPeerLeaveCb = null
   connectedPeers.clear()
   currentRoom = null
   disconnectRelay()
-  
+
   if (typeof window !== 'undefined' && window.__fChatClearConfigTimer) {
     window.__fChatClearConfigTimer()
   }
 }
 
 export function broadcast(data) {
-  if (!sendFn || !trysteroRoom) return
-  sendFn(data)
+  if (nostrSend && nostrRoom) nostrSend(data)
+  if (torrentSend && torrentRoom) torrentSend(data)
 }
 
 export function sendToPeer(peerId, data) {
-  if (!sendFn || !trysteroRoom) return
-  sendFn(data, peerId)
+  const peerInfo = connectedPeers.get(peerId)
+  if (!peerInfo) {
+    if (nostrSend) nostrSend(data, peerId)
+    if (torrentSend) torrentSend(data, peerId)
+    return
+  }
+  if (peerInfo.via === 'nostr' && nostrSend) {
+    nostrSend(data, peerId)
+  } else if (peerInfo.via === 'torrent' && torrentSend) {
+    torrentSend(data, peerId)
+  } else {
+    if (nostrSend) nostrSend(data, peerId)
+    if (torrentSend) torrentSend(data, peerId)
+  }
 }
 
 export function getPeerCount() {
