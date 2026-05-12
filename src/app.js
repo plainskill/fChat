@@ -1,5 +1,5 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
-import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers } from './ui.js'
+import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar } from './ui.js'
 import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride } from './identity.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
@@ -85,14 +85,15 @@ async function boot() {
   } else {
     showOverlay('welcome')
   }
+  dismissBootLoader()
 
   wireEvents()
   initMarkdown()
 }
 
 function updateApprovalOverlay() {
-  const title = document.querySelector('#approval-overlay p[style*="font-weight:600"]')
-  const hint = document.querySelector('#approval-overlay .hint')
+  const title = document.querySelector('#approval-overlay [data-role="approval-title"]')
+  const hint = document.querySelector('#approval-overlay [data-role="approval-hint"]')
   if (!title || !hint) return
   if (!p2pConnected) {
     title.textContent = 'Connecting to Network'
@@ -104,6 +105,14 @@ function updateApprovalOverlay() {
     title.textContent = 'Waiting for Approval'
     hint.textContent = 'Room members are voting on your join request.'
   }
+}
+
+function showConnectionError() {
+  const title = document.querySelector('#approval-overlay [data-role="approval-title"]')
+  const hint = document.querySelector('#approval-overlay [data-role="approval-hint"]')
+  if (!title || !hint) return
+  title.textContent = 'Connection Failed'
+  hint.textContent = 'Could not connect to the P2P network. Check your internet connection and try again.'
 }
 
 function showEmptyState(show) {
@@ -251,7 +260,11 @@ async function enterRoom(code) {
     if (wasApproved) toast('Connected to room', 'success')
     else updateApprovalOverlay()
   } catch (e) {
-    updateApprovalOverlay()
+    if (wasApproved) {
+      toast('P2P connection failed. Messages may be delayed.', 'error')
+    } else {
+      showConnectionError()
+    }
   }
 
   const relays = getRelays(currentRoomCode)
@@ -261,11 +274,13 @@ async function enterRoom(code) {
       toast('Relay connected')
       renderRoomStatus({ memberCount: getApprovedMemberCount(), voteThreshold: currentRoomConfig?.vote_threshold || 0.51, encrypted: currentRoomConfig.encrypted, relayConnected: true, configVerified })
       requestRelaySync(currentRoomCode, 0)
-    } catch {}
+    } catch (e) {
+      toast('Relay connection failed: ' + (url), 'error')
+    }
   }
 
   showView('room')
-  $('#sidebar')?.classList.remove('mobile-open')
+  closeMobileSidebar()
   $$('.sidebar-room').forEach(el => el.classList.toggle('active', el.dataset.roomCode === currentRoomCode))
   if (wasApproved) $('#input-message')?.focus()
 }
@@ -383,13 +398,20 @@ async function handlePeerJoin(peerId) {
   const nonce = (await sha256('challenge' + peerId + Date.now() + Array.from(secureRandomBytes(16)).map(b => b.toString(16).padStart(2, '0')).join(''))).slice(0, 32)
   pendingJoins.set(peerId, { nonce, ts: Date.now() })
 
-  sendToPeer(peerId, {
+  const challenge = {
     type: 'challenge',
     nonce,
     roomCode: currentRoomCode,
     pubkey: identity.pubkey,
     username: identity.username
-  })
+  }
+  sendToPeer(peerId, challenge)
+
+  setTimeout(() => {
+    if (pendingJoins.has(peerId)) {
+      sendToPeer(peerId, challenge)
+    }
+  }, 3000)
 }
 
 async function handlePeerLeave(peerId) {
@@ -504,32 +526,37 @@ async function handlePeerMessage(data, peerId) {
     if (isAllowed) {
       await admitPeer(peerId, data.pubkey, data.username)
     } else {
-      const requestKey = data.pubkey
-      if (pendingJoinRequests.has(requestKey)) return
-      pendingJoinRequests.add(requestKey)
-      
       const existingJoinProposal = pendingProposals.find(
         p => p.action === 'join' && p.payload?.pubkey === data.pubkey && !p.resolved
       )
-      if (!existingJoinProposal) {
-        const proposal = await createProposal(currentRoomCode, 'membership', 'join', {
-          pubkey: data.pubkey,
-          username: data.username
-        }, 'standard')
-        proposal.join_request = true
-        proposal.summary = formatJoinRequestSummary(data.pubkey, data.username)
-        pendingProposals.push(proposal)
-        broadcast({ ...proposal, roomCode: currentRoomCode })
-        renderActiveProposals()
-        toast(`Join request from ${data.username || pubKeyShort(data.pubkey)}`, 'info')
-      }
-      
+      if (existingJoinProposal) return
+
+      const requestKey = data.pubkey
+      if (pendingJoinRequests.has(requestKey)) return
+      pendingJoinRequests.add(requestKey)
+
       sendToPeer(peerId, {
         type: 'join_pending',
         roomCode: currentRoomCode,
         pubkey: getIdentity()?.pubkey,
         username: getIdentity()?.username
       })
+
+      const myPubkey = getIdentity()?.pubkey
+      const allApproved = [...new Set([...allowList, currentRoomConfig.creator].filter(Boolean))].sort()
+      const designatedProposer = allApproved[0]
+      if (myPubkey !== designatedProposer) return
+
+      const proposal = await createProposal(currentRoomCode, 'membership', 'join', {
+        pubkey: data.pubkey,
+        username: data.username
+      }, 'standard')
+      proposal.join_request = true
+      proposal.summary = formatJoinRequestSummary(data.pubkey, data.username)
+      pendingProposals.push(proposal)
+      broadcast({ ...proposal, roomCode: currentRoomCode })
+      renderActiveProposals()
+      toast(`Join request from ${data.username || pubKeyShort(data.pubkey)}`, 'info')
     }
     return
   }
@@ -655,19 +682,19 @@ async function handlePeerMessage(data, peerId) {
       await updateConfig(currentRoomCode, mergedConfig)
       const roomName = currentRoomConfig.name || formatRoomCode(currentRoomCode)
       renderRoomHeader({ code: currentRoomCode, name: roomName })
-      addRoom(currentRoomCode, roomName, 'active')
+      await addRoom(currentRoomCode, roomName, 'active')
       syncRoomNameToRoomList(currentRoomCode, roomName)
       refreshRoomStatus()
       renderSidebar(getIdentity(), getRooms())
     } else {
-      addRoom(currentRoomCode, currentRoomConfig?.name || formatRoomCode(currentRoomCode), 'active')
+      await addRoom(currentRoomCode, currentRoomConfig?.name || formatRoomCode(currentRoomCode), 'active')
       refreshRoomStatus()
       renderSidebar(getIdentity(), getRooms())
     }
     if (data.rooms && Array.isArray(data.rooms)) {
       for (const room of data.rooms) {
         if (room.code && !getRooms().find(r => r.code === room.code)) {
-          addRoom(room.code, room.name || formatRoomCode(room.code), 'active')
+          await addRoom(room.code, room.name || formatRoomCode(room.code), 'active')
         }
       }
       renderSidebar(getIdentity(), getRooms())
@@ -801,6 +828,12 @@ async function handlePeerMessage(data, peerId) {
     if (!await isValidProposal(data)) return
     if (pendingProposals.find(p => p.id === data.id)) return
     if (resolvedProposalIds.has(data.id)) return
+    if (data.join_request && data.action === 'join' && data.payload?.pubkey) {
+      const existingJoinProposal = pendingProposals.find(
+        p => p.action === 'join' && p.payload?.pubkey === data.payload.pubkey && !p.resolved
+      )
+      if (existingJoinProposal) return
+    }
     const pBanList = currentRoomConfig?.proposal_ban_list || []
     const pBan = pBanList.find(b => b.pubkey === data.author && (b.expires === null || b.expires > Date.now()))
     if (pBan) return
@@ -1059,16 +1092,8 @@ async function evaluateConfigConsensus() {
   }
   if (bestHash !== myConfigHash) {
     const bestGroup = groups.get(bestHash)
-    const identity = getIdentity()
-    const isCreator = identity?.pubkey === currentRoomConfig?.creator
-    if (isCreator) {
-      configVerified = true
-      refreshRoomStatus()
-      toast('Config differs from peer(s) — keeping creator config', 'info')
-    } else if (await confirm(
-      'Config mismatch detected',
-      `${bestWeight} peer(s) report a different room config. Your current config may be tampered.\n\nAdopt the majority config?`
-    )) {
+    const myVersion = currentRoomConfig?.config_version || 0
+    if (bestGroup.version > myVersion || bestWeight > myWeight) {
       const newConfig = bestGroup.config
       currentRoomConfig = { ...getDefaultConfig(), ...newConfig }
       await updateConfig(currentRoomCode, currentRoomConfig)
@@ -1076,11 +1101,10 @@ async function evaluateConfigConsensus() {
       refreshRoomStatus()
       renderRoomHeader({ code: currentRoomCode, name: currentRoomConfig.name })
       syncRoomNameToRoomList(currentRoomCode, currentRoomConfig.name)
-      toast('Config updated to match consensus', 'info')
+      toast('Config synced with room', 'info')
     } else {
-      configVerified = false
+      configVerified = true
       refreshRoomStatus()
-      toast('Using local config (disagreement with peers)', 'info')
     }
     return
   }
@@ -1093,7 +1117,6 @@ async function evaluateConfigConsensus() {
 
 function requestConfigFromPeers() {
   configConsensusResponses.clear()
-  configVerified = false
   refreshRoomStatus()
   const myPubkey = getIdentity()?.pubkey
   for (const [peerId, pubkey] of peerPubkeys) {
@@ -1283,7 +1306,7 @@ async function wireEvents() {
 
   $('#btn-copy-phrase')?.addEventListener('click', () => {
     if (pendingMnemonic) {
-      navigator.clipboard.writeText(pendingMnemonic.join(' ')).then(() => toast('Copied!', 'success'))
+      navigator.clipboard.writeText(pendingMnemonic.join(' ')).then(() => toast('Copied!', 'success')).catch(() => toast('Failed to copy', 'error'))
     }
   })
 
@@ -1307,7 +1330,7 @@ async function wireEvents() {
     const code = generateRoomCode()
     const identity = getIdentity()
     await updateConfig(code, { name, creator: identity?.pubkey || '', allow_list: identity?.pubkey ? [identity.pubkey] : [] })
-    addRoom(code, name, 'active')
+    await addRoom(code, name, 'active')
     toast(`Room created! Code: ${formatRoomCode(code)}`, 'success')
     await enterRoom(code)
   })
@@ -1388,7 +1411,7 @@ async function wireEvents() {
       const roomEl = e.target.closest('.sidebar-room')
       if (roomEl && roomEl.dataset.roomCode) {
         enterRoom(roomEl.dataset.roomCode)
-        $('#sidebar')?.classList.remove('mobile-open')
+        closeMobileSidebar()
       }
     })
   }
@@ -1451,16 +1474,20 @@ async function wireEvents() {
 
   $('#room-code')?.addEventListener('click', async () => {
     if (currentRoomCode) {
-      await navigator.clipboard.writeText(formatRoomCode(currentRoomCode))
-      toast('Room code copied!', 'success')
+      try {
+        await navigator.clipboard.writeText(formatRoomCode(currentRoomCode))
+        toast('Room code copied!', 'success')
+      } catch { toast('Failed to copy', 'error') }
     }
   })
 
   $('#btn-copy-code')?.addEventListener('click', async () => {
     if (currentRoomCode) {
-      const url = location.origin + location.pathname + '#' + normalizeRoomCode(currentRoomCode)
-      await navigator.clipboard.writeText(url)
-      toast('Invite link copied!', 'success')
+      try {
+        const url = location.origin + location.pathname + '#' + normalizeRoomCode(currentRoomCode)
+        await navigator.clipboard.writeText(url)
+        toast('Invite link copied!', 'success')
+      } catch { toast('Failed to copy', 'error') }
     }
   })
 
@@ -1491,7 +1518,7 @@ async function wireEvents() {
     if (author) {
       const pubkey = author.dataset.pubkey
       if (pubkey) {
-        navigator.clipboard.writeText(pubkey).then(() => toast('Public key copied!', 'success'))
+        navigator.clipboard.writeText(pubkey).then(() => toast('Public key copied!', 'success')).catch(() => toast('Failed to copy', 'error'))
       }
       return
     }
@@ -1604,7 +1631,7 @@ async function wireEvents() {
 
   $('#btn-back-home')?.addEventListener('click', () => {
     if (window.innerWidth <= 768) {
-      $('#sidebar')?.classList.add('mobile-open')
+      openMobileSidebar()
     } else {
       showHome()
     }
@@ -1684,11 +1711,11 @@ async function wireEvents() {
     const turnBtn = $('#btn-manage-turn')
 
     if (nostrCheckbox) nostrCheckbox.checked = nostrOverride
-    if (nostrStatus) nostrStatus.textContent = nostrOverride ? 'Using custom' : 'Using defaults'
+    if (nostrStatus) nostrStatus.textContent = nostrOverride ? 'Using curated' : 'Using Trystero defaults'
     if (nostrBtn) nostrBtn.style.display = nostrOverride ? 'inline-flex' : 'none'
 
     if (torrentCheckbox) torrentCheckbox.checked = torrentOverride
-    if (torrentStatus) torrentStatus.textContent = torrentOverride ? 'Using custom' : 'Using defaults'
+    if (torrentStatus) torrentStatus.textContent = torrentOverride ? 'Using curated' : 'Using Trystero defaults'
     if (torrentBtn) torrentBtn.style.display = torrentOverride ? 'inline-flex' : 'none'
 
     if (stunCheckbox) stunCheckbox.checked = stunOverride
@@ -1897,7 +1924,7 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     renderAccentPicker(getAccentColor())
     showView('settings')
     showEmptyState(false)
-    $('#sidebar')?.classList.remove('mobile-open')
+    closeMobileSidebar()
   }
   
   $('#btn-sidebar-settings')?.addEventListener('click', (e) => {
@@ -1911,16 +1938,14 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     e.stopPropagation()
     const identity = getIdentity()
     if (identity?.pubkey) {
-      navigator.clipboard.writeText(identity.pubkey)
-      toast('Public key copied', 'success')
+      navigator.clipboard.writeText(identity.pubkey).then(() => toast('Public key copied', 'success')).catch(() => toast('Failed to copy', 'error'))
     }
   })
 
   $('#btn-copy-pubkey')?.addEventListener('click', () => {
     const identity = getIdentity()
     if (identity?.pubkey) {
-      navigator.clipboard.writeText(identity.pubkey)
-      toast('Public key copied', 'success')
+      navigator.clipboard.writeText(identity.pubkey).then(() => toast('Public key copied', 'success')).catch(() => toast('Failed to copy', 'error'))
     }
   })
 
@@ -1983,7 +2008,13 @@ function showBanModal(pubkey, username) {
   showModal('proposal')
 }
 
+let proposalFieldAbort = null
+
 function renderProposalFields() {
+  if (proposalFieldAbort) { proposalFieldAbort.abort(); proposalFieldAbort = null }
+  proposalFieldAbort = new AbortController()
+  const signal = proposalFieldAbort.signal
+
   const category = $('#select-proposal-category').value
   const container = $('#proposal-form-fields')
   if (!container) return
@@ -2020,9 +2051,8 @@ function renderProposalFields() {
     <div id="proposal-payload-fields" class="form-group"></div>
   `
 
-  $('#select-proposal-category')?.addEventListener('change', () => renderProposalFields())
-
-  $('#select-proposal-action')?.addEventListener('change', () => renderPayloadFields())
+  $('#select-proposal-category')?.addEventListener('change', () => renderProposalFields(), { signal })
+  $('#select-proposal-action')?.addEventListener('change', () => renderPayloadFields(), { signal })
   renderPayloadFields()
 }
 
@@ -2033,7 +2063,7 @@ function renderPayloadFields() {
 
   switch (action) {
     case 'change_name':
-      container.innerHTML = '<input type="text" id="proposal-name" class="input" placeholder="New room name" maxlength="64">'
+      container.innerHTML = '<input type="text" id="proposal-name" class="input" placeholder="New room name" maxlength="64" aria-label="New room name">'
       break
     case 'kick':
     case 'ban':
@@ -2041,16 +2071,16 @@ function renderPayloadFields() {
     case 'mute':
     case 'unmute':
     case 'unban_proposals':
-      container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem">'
+      container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem" aria-label="Member public key">'
       break
     case 'ban_proposals':
-      container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem"><div class="form-group" style="margin-top:8px"><label for="proposal-duration">Duration in minutes (0 = indefinite)</label><input type="number" id="proposal-duration" class="input" placeholder="0" min="0" step="1" value="0"></div>'
+      container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem" aria-label="Member public key"><div class="form-group" style="margin-top:8px"><label for="proposal-duration">Duration in minutes (0 = indefinite)</label><input type="number" id="proposal-duration" class="input" placeholder="0" min="0" step="1" value="0" aria-label="Ban duration in minutes"></div>'
       break
     case 'toggle_encryption':
       container.innerHTML = '<p class="hint">This will toggle end-to-end encryption for the room.</p>'
       break
     case 'change_threshold':
-      container.innerHTML = '<input type="number" id="proposal-threshold" class="input" placeholder="0.51" min="0.01" max="1.0" step="0.01" value="0.51">'
+      container.innerHTML = '<input type="number" id="proposal-threshold" class="input" placeholder="0.51" min="0.01" max="1.0" step="0.01" value="0.51" aria-label="Vote threshold">'
       break
     default:
       container.innerHTML = ''
@@ -2287,5 +2317,5 @@ async function applyProposal(proposal) {
 
 boot().catch(e => {
   console.error('fChat boot failed:', e)
-  document.body.innerHTML = '<div style="padding:2rem;color:#f85149">fChat failed to start. Check console for details.</div>'
+  document.body.innerHTML = '<div style="padding:2rem;color:var(--danger)">fChat failed to start. Check console for details.</div>'
 })
