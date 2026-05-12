@@ -1,8 +1,8 @@
 # fChat Project
 
 ## Build Commands
-- Build client: `node build.mjs`
-- Build relay: `cd relay && go build -o ../dist/fchat-relay .`
+- Dev build (client only, with sourcemap): `node build.mjs --dev`
+- Production build (client + relay binary): `node build.mjs`
 
 ## TODO
-- Build docs: user's guide, v2 roadmap, how to run relay
+- Build docs: user's guide, v2 roadmap

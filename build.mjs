@@ -24,3 +24,13 @@ const html = template.replace(PLACEHOLDER, () => js.replace(/<\/script/gi, '<\\/
 mkdirSync('dist', { recursive: true })
 writeFileSync('dist/index.html', html)
 console.log(`Built dist/index.html (${(html.length / 1024).toFixed(1)}KB)`)
+
+if (!isDev) {
+  const { execSync } = await import('node:child_process')
+  try {
+    execSync('go build -o dist/fchat-relay .', { cwd: 'relay', stdio: 'inherit' })
+    console.log('Built dist/fchat-relay')
+  } catch {
+    console.warn('Skipping relay build (Go not available)')
+  }
+}
