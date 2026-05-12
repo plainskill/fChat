@@ -14,15 +14,6 @@ export function pubKeyShort(pubkey) {
   return '@' + pubkey.slice(2, 6) + '…' + pubkey.slice(-4)
 }
 
-export function formatUserDisplay(pubkey, username, options = {}) {
-  if (!pubkey) return ''
-  const shortKey = pubkey.slice(2, 6)
-  const display = username ? `${username} (${shortKey})` : pubKeyShort(pubkey)
-  const cssClass = options.cssClass || 'user-display'
-  const title = options.title !== false ? 'Click to copy public key' : ''
-  return `<span class="${cssClass}" data-pubkey="${pubkey}"${title ? ` title="${title}"` : ''}>${escapeHtml(display)}</span>`
-}
-
 export async function sha256(data) {
   const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data
   const hash = await crypto.subtle.digest('SHA-256', buf)
@@ -47,21 +38,6 @@ export function formatTime(ts) {
   const yesterday = new Date(now); yesterday.setDate(yesterday.getDate() - 1)
   if (d.toDateString() === yesterday.toDateString()) return 'Yesterday ' + time
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + time
-}
-
-export function formatDate(ts) {
-  return new Date(ts).toLocaleDateString([], { month: 'long', day: 'numeric', year: 'numeric' })
-}
-
-export function timeAgo(ts) {
-  const s = Math.floor((Date.now() - ts) / 1000)
-  if (s < 60) return 'just now'
-  const m = Math.floor(s / 60)
-  if (m < 60) return m + 'm ago'
-  const h = Math.floor(m / 60)
-  if (h < 24) return h + 'h ago'
-  const d = Math.floor(h / 24)
-  return d + 'd ago'
 }
 
 export function generateRoomCode() {
