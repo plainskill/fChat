@@ -1539,10 +1539,13 @@ async function wireEvents() {
           return
         }
         try {
-          // Get the message text for preview
-          const msgEl = delBtn.closest('.message')
-          const msgTextEl = msgEl?.querySelector('.msg-text')
-          const msgPreview = msgTextEl ? (msgTextEl.textContent || '').trim() : ''
+          let msgPreview = ''
+          try {
+            const db = await import('./storage.js')
+            const msgs = await db.getMessages(currentRoomCode)
+            const target = msgs.find(m => m.id === delBtn.dataset.deleteMsg)
+            if (target?.content?.text) msgPreview = (target.content.text).trim()
+          } catch {}
           const proposal = await createProposal(currentRoomCode, 'moderation', 'delete_message', {
             message_id: delBtn.dataset.deleteMsg,
             author: delBtn.dataset.deleteAuthor,

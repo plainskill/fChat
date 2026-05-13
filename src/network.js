@@ -4,16 +4,20 @@ export let currentRoom = null
 export let connectedPeers = new Map()
 export let relayWs = null
 export let selfId = null
-export let roomCode = null
-export let roomTopic = null
-export let onPeerMessageCb = null
-export let onPeerJoinCb = null
-export let onPeerLeaveCb = null
 let heartbeatTimer = null
 let reconnectTimer = null
 let isReconnecting = false
 let lastPeerActivity = Date.now()
 let lastJoinedTopics = null
+let reconnectAttempts = 0
+let roomCode = null
+let roomTopic = null
+let onPeerMessageCb = null
+let onPeerJoinCb = null
+let onPeerLeaveCb = null
+const MAX_RAPID_RECONNECTS = 3
+const RAPID_RECONNECT_INTERVAL = 2000
+const BACKOFF_DELAY = 30000
 
 const APP_ID = 'fchat-v0.1'
 
@@ -64,10 +68,23 @@ function startHeartbeat() {
   stopHeartbeat()
   heartbeatTimer = setInterval(() => {
     const now = Date.now()
-    if (connectedPeers.size > 0) lastPeerActivity = now
+    if (connectedPeers.size > 0) {
+      lastPeerActivity = now
+      reconnectAttempts = 0
+    }
     if (connectedPeers.size === 0 && (now - lastPeerActivity) > 5000) {
       if (!isReconnecting && lastJoinedTopics) {
-        attemptReconnect()
+        if (reconnectAttempts >= MAX_RAPID_RECONNECTS) {
+          if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null
+              reconnectAttempts = 0
+              attemptReconnect()
+            }, BACKOFF_DELAY)
+          }
+        } else {
+          attemptReconnect()
+        }
       } else {
         lastPeerActivity = now
       }
@@ -86,6 +103,7 @@ function stopReconnect() {
 async function attemptReconnect() {
   if (!lastJoinedTopics || isReconnecting) return
   isReconnecting = true
+  reconnectAttempts++
   try {
     const { code, topic } = lastJoinedTopics
     const msgCb = onPeerMessageCb
@@ -94,7 +112,6 @@ async function attemptReconnect() {
     await leaveRoom()
     await joinRoom(code, topic, msgCb, joinCb, leaveCb)
   } catch (e) {
-    // Heartbeat loop will re-trigger
   } finally {
     isReconnecting = false
   }
@@ -121,6 +138,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   stopHeartbeat()
   stopReconnect()
   isReconnecting = false
+  reconnectAttempts = 0
 
   if (nostrRoom) { try { nostrRoom.leave() } catch {} nostrRoom = null }
   if (torrentRoom) { try { torrentRoom.leave() } catch {} torrentRoom = null }
@@ -200,6 +218,7 @@ export async function leaveRoom() {
   stopHeartbeat()
   stopReconnect()
   isReconnecting = false
+  reconnectAttempts = 0
   lastJoinedTopics = null
   roomCode = null
   roomTopic = null
@@ -217,8 +236,6 @@ export async function leaveRoom() {
   nostrSend = null
   torrentSend = null
   trysteroRoom = null
-  onPeerJoinCb = null
-  onPeerLeaveCb = null
   connectedPeers.clear()
   currentRoom = null
   disconnectRelay()

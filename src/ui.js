@@ -306,9 +306,9 @@ export function renderMessages(messages, identity) {
   let lastTs = 0
   let currentGroup = null
   let newMessageCount = 0
+  let forceGroupHeader = false
 
   for (const msg of messages) {
-    // Skip already-rendered messages
     if (renderedIds.has(msg.id)) {
       const wasDeleted = renderedState.get(msg.id)
       if (msg._deleted && !wasDeleted) {
@@ -325,9 +325,11 @@ export function renderMessages(messages, identity) {
       if (msg.type === 'chat') {
         lastAuthor = msg.author
         lastTs = msg.ts
+        forceGroupHeader = true
       } else if (msg.type === 'system' || msg._deleted) {
         lastAuthor = ''
         currentGroup = null
+        forceGroupHeader = false
       }
       continue
     }
@@ -371,7 +373,8 @@ export function renderMessages(messages, identity) {
       const username = isSelf ? identity.username : (msg.username || null)
       const shortKey = msg.author.slice(2, 6)
       const authorName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
-      const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
+      const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor || forceGroupHeader
+      forceGroupHeader = false
 
       if (gap) {
         currentGroup = document.createElement('div')
