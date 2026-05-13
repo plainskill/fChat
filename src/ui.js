@@ -146,7 +146,7 @@ export function toast(message, type = 'info', duration = 4000) {
   const container = $('#toasts')
   const el = document.createElement('div')
   el.className = `toast${type !== 'info' ? ' toast-' + type : ''}`
-  const icon = type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ'
+  const icon = type === 'success' ? '\u2713' : type === 'error' ? '\u2715' : '\u2139'
   el.innerHTML = `<span class="toast-icon">${icon}</span><span>${escapeHtml(message)}</span>`
   el.addEventListener('click', () => {
     el.classList.toggle('toast-expanded')
@@ -245,7 +245,7 @@ export function renderSidebar(identity, rooms) {
         <div class="sidebar-room-name">${escapeHtml(name)}${isPending ? ' <span class="pending-dot"></span>' : ''}</div>
         <div class="sidebar-room-meta">${isPending ? 'Pending approval' : (r.lastSeen ? new Date(r.lastSeen).toLocaleDateString() : 'New')}</div>
       </div>
-      <button class="sidebar-room-leave" data-leave-room="${r.code}" aria-label="Leave room">✕</button>
+      <button class="sidebar-room-leave" data-leave-room="${r.code}" aria-label="Leave room">\u2715</button>
     </div>`
   }).join('')
 }
@@ -264,11 +264,11 @@ export function renderRoomStatus(status) {
   const el = $('#room-status')
   const parts = []
   if (status.memberCount !== undefined) parts.push(`<span class="status-item status-item-link" id="status-member-count" style="text-decoration:underline;cursor:pointer">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
-  if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">🗳 ${Math.round(status.voteThreshold * 100)}%</span>`)
-  parts.push(`<span class="status-item"><span class="lock-icon">${status.encrypted ? '🔒' : '🔓'}</span> E2EE${status.encrypted ? '' : ' off'}</span>`)
-  if (status.relayConnected) parts.push(`<span class="status-item">⚡ relay</span>`)
-  if (status.configVerified === true) parts.push(`<span class="status-item" style="color:var(--success)">✓ config verified</span>`)
-  else if (status.configVerified === false && status.memberCount > 1) parts.push(`<span class="status-item" style="color:var(--warning)">⚠ config unverified</span>`)
+  if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">\uD83D\uDDF3 ${Math.round(status.voteThreshold * 100)}%</span>`)
+  parts.push(`<span class="status-item"><span class="lock-icon">${status.encrypted ? '\uD83D\uDD12' : '\uD83D\uDD13'}</span> E2EE${status.encrypted ? '' : ' off'}</span>`)
+  if (status.relayConnected) parts.push(`<span class="status-item">\u26A1 relay</span>`)
+  if (status.configVerified === true) parts.push(`<span class="status-item" style="color:var(--success)">\u2713 config verified</span>`)
+  else if (status.configVerified === false && status.memberCount > 1) parts.push(`<span class="status-item" style="color:var(--warning)">\u26A0 config unverified</span>`)
   const prev = el.innerHTML
   el.innerHTML = parts.join('')
   if (prev !== el.innerHTML) {
@@ -290,13 +290,48 @@ export function renderMessages(messages, identity) {
   const empty = $('#room-empty')
   if (empty) empty.style.display = messages.length > 0 ? 'none' : ''
 
+  // Build set of already-rendered message IDs
+  const renderedIds = new Set()
+  const renderedState = new Map()
+  area.querySelectorAll('.message, .msg-system, .msg-deleted').forEach(el => {
+    if (el.dataset.id) {
+      renderedIds.add(el.dataset.id)
+      renderedState.set(el.dataset.id, el.classList.contains('msg-deleted'))
+    }
+  })
+
   const fragment = document.createDocumentFragment()
   let lastDate = ''
   let lastAuthor = ''
   let lastTs = 0
   let currentGroup = null
+  let newMessageCount = 0
 
   for (const msg of messages) {
+    // Skip already-rendered messages
+    if (renderedIds.has(msg.id)) {
+      const wasDeleted = renderedState.get(msg.id)
+      if (msg._deleted && !wasDeleted) {
+        const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
+        if (existingEl) {
+          const div = document.createElement('div')
+          div.className = 'msg-deleted'
+          div.dataset.id = msg.id
+          div.textContent = msg.content?.text || '[deleted]'
+          existingEl.replaceWith(div)
+        }
+      }
+      lastDate = new Date(msg.ts).toDateString()
+      if (msg.type === 'chat') {
+        lastAuthor = msg.author
+        lastTs = msg.ts
+      } else if (msg.type === 'system' || msg._deleted) {
+        lastAuthor = ''
+        currentGroup = null
+      }
+      continue
+    }
+
     const date = new Date(msg.ts).toDateString()
     if (date !== lastDate) {
       const divider = document.createElement('div')
@@ -311,6 +346,7 @@ export function renderMessages(messages, identity) {
     if (msg.type === 'system') {
       const div = document.createElement('div')
       div.className = 'msg-system'
+      div.dataset.id = msg.id
       div.textContent = msg.content?.text || msg.content?.event || ''
       fragment.appendChild(div)
       lastAuthor = ''
@@ -318,11 +354,23 @@ export function renderMessages(messages, identity) {
       continue
     }
 
+    if (msg._deleted) {
+      const div = document.createElement('div')
+      div.className = 'msg-deleted'
+      div.dataset.id = msg.id
+      div.textContent = msg.content?.text || '[deleted]'
+      fragment.appendChild(div)
+      lastAuthor = ''
+      currentGroup = null
+      continue
+    }
+
     if (msg.type === 'chat') {
+      newMessageCount++
       const isSelf = msg.author === identity?.pubkey
       const username = isSelf ? identity.username : (msg.username || null)
       const shortKey = msg.author.slice(2, 6)
-      const authorName = username ? `${username} (@${shortKey})` : `@${shortKey}…`
+      const authorName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
       const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
 
       if (gap) {
@@ -362,7 +410,7 @@ export function renderMessages(messages, identity) {
       delBtn.dataset.deleteUsername = username
       delBtn.title = 'Propose deletion'
       delBtn.setAttribute('aria-label', 'Propose message deletion')
-      delBtn.textContent = '🗑'
+      delBtn.textContent = '\uD83D\uDDD1'
       div.appendChild(delBtn)
 
       if (currentGroup) currentGroup.appendChild(div)
@@ -373,9 +421,13 @@ export function renderMessages(messages, identity) {
     }
   }
 
-  while (area.childNodes.length > 1) area.removeChild(area.lastChild)
-  area.appendChild(fragment)
-  area.scrollTop = area.scrollHeight
+  if (fragment.childNodes.length > 0) {
+    const wasAtBottom = area.scrollTop >= area.scrollHeight - area.clientHeight - 50
+    area.appendChild(fragment)
+    if (wasAtBottom || newMessageCount <= 2) {
+      requestAnimationFrame(() => { area.scrollTop = area.scrollHeight })
+    }
+  }
 }
 
 export function renderMembers(members, identity, status = {}) {
@@ -386,7 +438,7 @@ export function renderMembers(members, identity, status = {}) {
     const isSelf = m.pubkey === identity?.pubkey
     const username = isSelf ? identity.username : (m.username || null)
     const shortKey = m.pubkey.slice(2, 6)
-    const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}…`
+    const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
     const isMuted = mutedList.includes(m.pubkey)
     const isProposalBanned = proposalBanList.some(b => b.pubkey === m.pubkey)
     const badges = []
@@ -410,7 +462,7 @@ export function renderRelays(relays) {
         <span>${escapeHtml(url)}</span>
         ${key ? '<span class="relay-key-badge">key</span>' : ''}
       </div>
-      <button class="btn btn-ghost btn-sm" data-remove-relay="${i}" aria-label="Remove relay">✕</button>
+      <button class="btn btn-ghost btn-sm" data-remove-relay="${i}" aria-label="Remove relay">\u2715</button>
     </div>`
   }).join('')
 }

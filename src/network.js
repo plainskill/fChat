@@ -4,6 +4,16 @@ export let currentRoom = null
 export let connectedPeers = new Map()
 export let relayWs = null
 export let selfId = null
+export let roomCode = null
+export let roomTopic = null
+export let onPeerMessageCb = null
+export let onPeerJoinCb = null
+export let onPeerLeaveCb = null
+let heartbeatTimer = null
+let reconnectTimer = null
+let isReconnecting = false
+let lastPeerActivity = Date.now()
+let lastJoinedTopics = null
 
 const APP_ID = 'fchat-v0.1'
 
@@ -49,13 +59,68 @@ let torrentRoom = null
 let nostrSend = null
 let torrentSend = null
 let trysteroRoom = null
-let onPeerJoinCb = null
-let onPeerLeaveCb = null
+
+function startHeartbeat() {
+  stopHeartbeat()
+  heartbeatTimer = setInterval(() => {
+    const now = Date.now()
+    if (connectedPeers.size > 0) lastPeerActivity = now
+    if (connectedPeers.size === 0 && (now - lastPeerActivity) > 5000) {
+      if (!isReconnecting && lastJoinedTopics) {
+        attemptReconnect()
+      } else {
+        lastPeerActivity = now
+      }
+    }
+  }, 2000)
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null }
+}
+
+function stopReconnect() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
+}
+
+async function attemptReconnect() {
+  if (!lastJoinedTopics || isReconnecting) return
+  isReconnecting = true
+  try {
+    const { code, topic } = lastJoinedTopics
+    const msgCb = onPeerMessageCb
+    const joinCb = onPeerJoinCb
+    const leaveCb = onPeerLeaveCb
+    await leaveRoom()
+    await joinRoom(code, topic, msgCb, joinCb, leaveCb)
+  } catch (e) {
+    // Heartbeat loop will re-trigger
+  } finally {
+    isReconnecting = false
+  }
+}
+
+export async function getConnectionHealth() {
+  return {
+    connected: connectedPeers.size > 0,
+    peerCount: connectedPeers.size,
+    hasNostr: !!nostrRoom,
+    hasTorrent: !!torrentRoom
+  }
+}
 
 export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave) {
   selfId = crypto.randomUUID()
+  onPeerMessageCb = onPeerMessage
   onPeerJoinCb = onPeerJoin
   onPeerLeaveCb = onPeerLeave
+  roomCode = code
+  roomTopic = topic
+  lastJoinedTopics = { code, topic }
+  lastPeerActivity = Date.now()
+  stopHeartbeat()
+  stopReconnect()
+  isReconnecting = false
 
   if (nostrRoom) { try { nostrRoom.leave() } catch {} nostrRoom = null }
   if (torrentRoom) { try { torrentRoom.leave() } catch {} torrentRoom = null }
@@ -126,11 +191,21 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
 
   trysteroRoom = nostrRoom || torrentRoom
   currentRoom = code
+  startHeartbeat()
 
   return trysteroRoom
 }
 
 export async function leaveRoom() {
+  stopHeartbeat()
+  stopReconnect()
+  isReconnecting = false
+  lastJoinedTopics = null
+  roomCode = null
+  roomTopic = null
+  onPeerMessageCb = null
+  onPeerJoinCb = null
+  onPeerLeaveCb = null
   if (nostrRoom) {
     try { nostrRoom.leave() } catch {}
     nostrRoom = null

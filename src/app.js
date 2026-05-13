@@ -842,6 +842,10 @@ async function handlePeerMessage(data, peerId) {
     const isApprovedAuthor = allowList.includes(data.author) || data.author === creator
     const isKnownPeer = [...peerPubkeys.values()].includes(data.author)
     if (!isApprovedAuthor && !isKnownPeer && (data.action !== 'join' || data.payload?.pubkey !== data.author)) return
+    // Enforce max_proposals limit on incoming proposals per author
+    const maxProposals = currentRoomConfig?.max_proposals || 3
+    const activeCountBefore = pendingProposals.filter(p => p.author === data.author && !p.resolved && p.expires > Date.now()).length
+    if (activeCountBefore >= maxProposals) return
     pendingProposals.push(data)
     if (currentRoomCode) await saveProposal(currentRoomCode, data)
     toast(data.join_request ? (data.summary || 'Join request received') : ('New proposal: ' + (data.summary || 'Vote requested')), 'info')
@@ -1527,11 +1531,23 @@ async function wireEvents() {
     if (delBtn && currentRoomCode) {
       const ok = await confirm('Propose message deletion?', 'This will create a vote for all members to decide.')
       if (ok) {
+        const me = getIdentity()
+        const activeCount = pendingProposals.filter(p => p.author === me?.pubkey && !p.resolved && p.expires > Date.now()).length
+        const maxProposals = currentRoomConfig?.max_proposals || 3
+        if (activeCount >= maxProposals) {
+          toast(`Too many active proposals (max ${maxProposals})`, 'error')
+          return
+        }
         try {
+          // Get the message text for preview
+          const msgEl = delBtn.closest('.message')
+          const msgTextEl = msgEl?.querySelector('.msg-text')
+          const msgPreview = msgTextEl ? (msgTextEl.textContent || '').trim() : ''
           const proposal = await createProposal(currentRoomCode, 'moderation', 'delete_message', {
             message_id: delBtn.dataset.deleteMsg,
             author: delBtn.dataset.deleteAuthor,
-            username: delBtn.dataset.deleteUsername
+            username: delBtn.dataset.deleteUsername,
+            text: msgPreview
           })
           pendingProposals.push(proposal)
           broadcast({ ...proposal, roomCode: currentRoomCode })
@@ -1584,7 +1600,7 @@ async function wireEvents() {
       toast('Your proposal rights have been revoked in this room', 'error')
       return
     }
-    const activeCount = pendingProposals.filter(p => !p.resolved && p.expires > Date.now()).length
+    const activeCount = pendingProposals.filter(p => p.author === identity?.pubkey && !p.resolved && p.expires > Date.now()).length
     const maxProposals = currentRoomConfig?.max_proposals || 3
     if (activeCount >= maxProposals) {
       toast(`Too many active proposals (max ${maxProposals})`, 'error')
