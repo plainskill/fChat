@@ -12,6 +12,7 @@ const NOSTR_RELAYS_KEY = 'fchat_nostr_relays'
 const NOSTR_OVERRIDE_KEY = 'fchat_nostr_override'
 const TORRENT_OVERRIDE_KEY = 'fchat_torrent_override'
 const ACCENT_COLOR_KEY = 'fchat_accent'
+const CUSTOM_ACCENTS_KEY = 'fchat_custom_accents'
 const STUN_SERVERS_KEY = 'fchat_stun_servers'
 const STUN_OVERRIDE_KEY = 'fchat_stun_override'
 const TURN_SERVERS_KEY = 'fchat_turn_servers'
@@ -295,6 +296,7 @@ export function clearAllData() {
   localStorage.removeItem(NOSTR_OVERRIDE_KEY)
   localStorage.removeItem(TORRENT_OVERRIDE_KEY)
   localStorage.removeItem('fchat_theme')
+  localStorage.removeItem(CUSTOM_ACCENTS_KEY)
   const keysToRemove = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
@@ -313,6 +315,18 @@ export function getAccentColor() {
 
 export function setAccentColor(color) {
   localStorage.setItem(ACCENT_COLOR_KEY, color)
+}
+
+export function getCustomAccents() {
+  try { return JSON.parse(localStorage.getItem(CUSTOM_ACCENTS_KEY)) || [] } catch { return [] }
+}
+
+export function addCustomAccent(color) {
+  const list = getCustomAccents()
+  if (!list.includes(color)) {
+    list.push(color)
+    localStorage.setItem(CUSTOM_ACCENTS_KEY, JSON.stringify(list))
+  }
 }
 
 export async function syncRoomsFromIndexedDB() {

@@ -22,6 +22,8 @@ func main() {
 	msgRate := flag.Float64("msg-rate", 1.0, "messages per second per client")
 	msgBurst := flag.Int("msg-burst", 10, "message burst per client")
 	origins := flag.String("allowed-origins", "", "comma-separated allowed origins (empty = allow all)")
+	tlsCert := flag.String("tls-cert", "", "TLS certificate path (enables HTTPS/WSS)")
+	tlsKey := flag.String("tls-key", "", "TLS private key path (enables HTTPS/WSS)")
 	flag.Parse()
 
 	storage, err := relay.NewStorage(*dbPath)
@@ -52,6 +54,8 @@ func main() {
 		Handler: mux,
 	}
 
+	useTLS := *tlsCert != "" && *tlsKey != ""
+
 	go func() {
 		log.Printf("fChat relay listening on %s", *addr)
 		if *usageKey != "" {
@@ -59,7 +63,14 @@ func main() {
 		} else {
 			log.Printf("no usage key configured — open access")
 		}
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		var err error
+		if useTLS {
+			log.Printf("TLS enabled")
+			err = server.ListenAndServeTLS(*tlsCert, *tlsKey)
+		} else {
+			err = server.ListenAndServe()
+		}
+		if err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}
 	}()

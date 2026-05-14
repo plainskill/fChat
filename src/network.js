@@ -3,6 +3,12 @@ import { getTorrentTrackers, getNostrRelays, getNostrOverride, getTorrentOverrid
 export let currentRoom = null
 export let connectedPeers = new Map()
 export let relayWs = null
+let relayReconnectTimer = null
+let relayReconnectAttempts = 0
+let relayConnectionState = null
+
+const RELAY_RECONNECT_BASE = 2000
+const RELAY_RECONNECT_MAX = 30000
 export let selfId = null
 let heartbeatTimer = null
 let reconnectTimer = null
@@ -276,26 +282,39 @@ export function getPeerIds() {
 }
 
 export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usageKey) {
+  const state = {
+    url,
+    roomCode,
+    onMessage,
+    getIdentity,
+    signFn,
+    usageKey,
+    ws: null,
+    authenticated: false
+  }
+  relayConnectionState = state
+
   return new Promise((resolve, reject) => {
+    let settled = false
     try {
       const ws = new WebSocket(url)
-      let authenticated = false
+      state.ws = ws
 
       ws.onmessage = (e) => {
         let data
         try { data = JSON.parse(e.data) } catch { return }
 
-        if (data.type === 'challenge' && !authenticated) {
-          const identity = getIdentity()
-          if (!identity) { ws.close(); reject(new Error('No identity')); return }
-          signFn(data.nonce).then(sig => {
+        if (data.type === 'challenge' && !state.authenticated) {
+          const identity = state.getIdentity()
+          if (!identity) { ws.close(); if (!settled) { settled = true; reject(new Error('No identity')) } return }
+          state.signFn(data.nonce).then(sig => {
             const authMsg = {
               type: 'auth',
               pubkey: identity.pubkey,
               username: identity.username,
               sig,
               nonce: data.nonce,
-              usageKey: usageKey || ''
+              usageKey: state.usageKey || ''
             }
             ws.send(JSON.stringify(authMsg))
           })
@@ -303,15 +322,16 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
         }
 
         if (data.type === 'auth_ok') {
-          authenticated = true
-          ws.send(JSON.stringify({ type: 'subscribe', roomId: roomCode }))
+          state.authenticated = true
+          ws.send(JSON.stringify({ type: 'subscribe', roomId: state.roomCode }))
           relayWs = ws
-          resolve(ws)
+          relayReconnectAttempts = 0
+          if (!settled) { settled = true; resolve(ws) }
           return
         }
 
         if (data.type === 'auth_fail') {
-          reject(new Error('Auth failed: ' + (data.reason || 'unknown')))
+          if (!settled) { settled = true; reject(new Error('Auth failed: ' + (data.reason || 'unknown'))) }
           ws.close()
           return
         }
@@ -320,27 +340,55 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
           return
         }
 
-        if (authenticated) {
-          try { onMessage(data) } catch {}
+        if (state.authenticated) {
+          try { state.onMessage(data) } catch {}
         }
       }
 
       ws.onopen = () => {}
-      ws.onerror = () => reject(new Error('Relay connection failed'))
-      ws.onclose = () => { relayWs = null }
+      ws.onerror = () => { if (!settled) { settled = true; reject(new Error('Relay connection failed')) } }
+      ws.onclose = () => {
+        if (relayWs === ws) relayWs = null
+        if (state.authenticated && relayConnectionState === state) {
+          scheduleRelayReconnect()
+        }
+      }
     } catch (e) {
-      reject(e)
+      if (!settled) reject(e)
     }
   })
 }
 
+function scheduleRelayReconnect() {
+  if (relayReconnectTimer || !relayConnectionState) return
+  const delay = Math.min(RELAY_RECONNECT_BASE * Math.pow(2, relayReconnectAttempts), RELAY_RECONNECT_MAX)
+  relayReconnectAttempts++
+  relayReconnectTimer = setTimeout(async () => {
+    relayReconnectTimer = null
+    const state = relayConnectionState
+    if (!state) return
+    try {
+      await connectRelay(state.url, state.roomCode, state.onMessage, state.getIdentity, state.signFn, state.usageKey)
+    } catch {}
+  }, delay)
+}
+
 export function disconnectRelay() {
+  relayConnectionState = null
+  if (relayReconnectTimer) { clearTimeout(relayReconnectTimer); relayReconnectTimer = null }
+  relayReconnectAttempts = 0
   if (relayWs) { relayWs.close(); relayWs = null }
 }
 
 export function sendToRelay(data) {
   if (relayWs && relayWs.readyState === WebSocket.OPEN) {
     relayWs.send(JSON.stringify({ type: 'message', message: data }))
+  }
+}
+
+export function sendToRelayRaw(data) {
+  if (relayWs && relayWs.readyState === WebSocket.OPEN) {
+    relayWs.send(JSON.stringify(data))
   }
 }
 

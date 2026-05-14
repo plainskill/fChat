@@ -1,11 +1,13 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
-import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar } from './ui.js'
+import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML } from './ui.js'
 import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride } from './identity.js'
+import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
-import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, requestRelaySync, connectRelay } from './network.js'
-import { createChatMessage, createSystemMessage, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
+import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay } from './network.js'
+import * as peerGuard from './peerGuard.js'
+import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
-import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId } from './storage.js'
+import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 
 let currentRoomCode = null
@@ -26,6 +28,9 @@ let joinExpiryTimer = null
 let appliedConfigUpdates = new Set()
 let seenMessageIds = new Set()
 let resolvedProposalIds = new Set()
+let readReceipts = new Map()
+let lastSentReadId = null
+let readReceiptTimer = null
 let voteProcessingLock = Promise.resolve()
 let configVerified = false
 let p2pConnected = false
@@ -33,6 +38,10 @@ let configConsensusResponses = new Map()
 let configConsensusTimer = null
 let configRetryTimer = null
 const MAX_SYNC_MESSAGES = 500
+
+let exportScope = 'light'
+let pendingImportData = null
+let pendingImportFileData = null
 
 if (typeof window !== 'undefined') {
   window.__fChatClearConfigTimer = () => {
@@ -118,6 +127,12 @@ function showConnectionError() {
 function showEmptyState(show) {
   const el = $('#content-empty')
   const roomContent = $('#room-content')
+  if (window.innerWidth <= 768 && show) {
+    if (el) el.style.display = 'none'
+    if (roomContent) roomContent.style.display = 'none'
+    openMobileSidebar()
+    return
+  }
   if (el) el.style.display = show ? 'flex' : 'none'
   if (roomContent) roomContent.style.display = show ? 'none' : 'flex'
 }
@@ -153,6 +168,8 @@ function refreshRoomStatus() {
     relayConnected: false,
     configVerified
   })
+  const emptyEl = $('#room-empty')
+  if (emptyEl) emptyEl.style.display = memberCount <= 1 ? '' : 'none'
 }
 
 async function refreshMessageList() {
@@ -162,17 +179,98 @@ async function refreshMessageList() {
   renderMessages(msgs.map(m => ({
     ...m,
     _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
-  })), identity)
+  })), identity, readReceipts, knownPeers)
+  scheduleReadObserver()
+}
+
+function scheduleReadObserver() {
+  if (readReceiptTimer) clearTimeout(readReceiptTimer)
+  readReceiptTimer = setTimeout(() => {
+    updateVisibleReadPosition()
+    setupReadScrollListener()
+  }, 300)
+}
+
+let readScrollListener = null
+
+function setupReadScrollListener() {
+  const area = $('#message-area')
+  if (!area) return
+  if (readScrollListener) {
+    area.removeEventListener('scroll', readScrollListener)
+  }
+  readScrollListener = debounce(() => { if (!document.hidden) updateVisibleReadPosition() }, 200)
+  area.addEventListener('scroll', readScrollListener)
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) updateVisibleReadPosition()
+})
+
+function updateVisibleReadPosition() {
+  if (document.hidden) return
+  const area = $('#message-area')
+  if (!area) return
+  const chatMessages = area.querySelectorAll('.message[data-id]')
+  let maxVisibleId = null
+  const areaRect = area.getBoundingClientRect()
+  for (const el of chatMessages) {
+    const rect = el.getBoundingClientRect()
+    if (rect.top <= areaRect.bottom && rect.bottom >= areaRect.top) {
+      maxVisibleId = el.dataset.id
+    }
+  }
+  if (maxVisibleId) sendReadReceipt(maxVisibleId)
+}
+
+let readReceiptSendTimer = null
+
+function sendReadReceipt(lastReadId) {
+  if (!currentRoomCode || !isApproved || !lastReadId) return
+  if (lastReadId === lastSentReadId) return
+  const identity = getIdentity()
+  if (!identity) return
+  if (readReceiptSendTimer) clearTimeout(readReceiptSendTimer)
+  readReceiptSendTimer = setTimeout(async () => {
+    if (lastReadId === lastSentReadId) return
+    try {
+      const receipt = await createReadReceipt(currentRoomCode, lastReadId)
+      if (!receipt) return
+      lastSentReadId = lastReadId
+      readReceipts.set(identity.pubkey, { lastReadId, ts: receipt.ts, username: identity.username })
+      await saveReadReceipt(currentRoomCode, { reader: identity.pubkey, username: identity.username, lastReadId, ts: receipt.ts })
+      broadcast({ ...receipt, roomCode: currentRoomCode })
+      sendToRelayRaw({ ...receipt, roomCode: currentRoomCode })
+    } catch {}
+  }, 500)
 }
 
 async function enterRoom(code) {
+  const msgArea = $('#message-area')
+  if (msgArea) {
+    const empty = $('#room-empty')
+    msgArea.innerHTML = ''
+    if (empty) msgArea.appendChild(empty)
+  }
   currentRoomCode = normalizeRoomCode(code)
+  peerGuard.reset()
   showEmptyState(false)
+  if (readReceiptTimer) { clearTimeout(readReceiptTimer); readReceiptTimer = null }
+  if (readReceiptSendTimer) { clearTimeout(readReceiptSendTimer); readReceiptSendTimer = null }
+  const area = $('#message-area')
+  if (area && readScrollListener) area.removeEventListener('scroll', readScrollListener)
+  readScrollListener = null
   const topic = await roomCodeToTopic(currentRoomCode)
 
   const msgs = await loadMessages(currentRoomCode)
   seenMessageIds.clear()
   msgs.forEach(m => seenMessageIds.add(m.id))
+  readReceipts.clear()
+  lastSentReadId = null
+  const storedReceipts = await getReadReceipts(currentRoomCode)
+  for (const r of storedReceipts) {
+    readReceipts.set(r.reader, { lastReadId: r.lastReadId, ts: r.ts, username: r.username || null })
+  }
   let config = await loadConfig(currentRoomCode)
   config = config || getDefaultConfig()
   currentRoomConfig = config
@@ -189,6 +287,8 @@ async function enterRoom(code) {
   }
 
   const identity = getIdentity()
+  const ownReceipt = await getOwnReadReceipt(currentRoomCode, identity.pubkey)
+  if (ownReceipt) lastSentReadId = ownReceipt.lastReadId
   const wasApproved = (currentRoomConfig.allow_list || []).includes(identity.pubkey) || currentRoomConfig.creator === identity.pubkey
   isApproved = wasApproved
 
@@ -204,10 +304,15 @@ async function enterRoom(code) {
     configVerified
   })
 
+  const memberCount = getApprovedMemberCount()
+  const emptyEl = $('#room-empty')
+
   renderMessages(msgs.map(m => ({
     ...m,
     _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
-  })), identity)
+  })), identity, readReceipts, knownPeers)
+
+  if (emptyEl) emptyEl.style.display = (msgs.length === 0 && memberCount <= 1) ? '' : 'none'
 
   renderActiveProposals()
 
@@ -227,6 +332,7 @@ async function enterRoom(code) {
   if (creator && !knownPeers.has(creator)) {
     knownPeers.set(creator, { pubkey: creator, username: 'Creator' })
   }
+  refreshMessageList()
   configVerified = getApprovedMemberCount() <= 1
   configConsensusResponses.clear()
   if (configConsensusTimer) { clearTimeout(configConsensusTimer); configConsensusTimer = null }
@@ -282,7 +388,21 @@ async function enterRoom(code) {
   showView('room')
   closeMobileSidebar()
   $$('.sidebar-room').forEach(el => el.classList.toggle('active', el.dataset.roomCode === currentRoomCode))
-  if (wasApproved) $('#input-message')?.focus()
+  if (wasApproved) {
+    $('#input-message')?.focus()
+    setTimeout(() => {
+      updateVisibleReadPosition()
+      setupReadScrollListener()
+    }, 500)
+    if (lastSentReadId) {
+      const receipt = { type: 'read_receipt', reader: identity.pubkey, username: identity.username, lastReadId: lastSentReadId, ts: Date.now(), sig: '' }
+      identitySign(JSON.stringify({ type: receipt.type, reader: receipt.reader, lastReadId: receipt.lastReadId, ts: receipt.ts })).then(sig => {
+        receipt.sig = sig
+        broadcast({ ...receipt, roomCode: currentRoomCode })
+        sendToRelayRaw({ ...receipt, roomCode: currentRoomCode })
+      }).catch(() => {})
+    }
+  }
 }
 
 async function admitPeer(peerId, pubkey, username) {
@@ -291,7 +411,6 @@ async function admitPeer(peerId, pubkey, username) {
   refreshRoomStatus()
 
   const msgs = await loadMessages(currentRoomCode)
-  const rooms = getRooms().map(r => ({ code: r.code, name: r.name }))
   const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
   // Ensure config has room name from localStorage if currentRoomConfig doesn't have it
   const configToSend = currentRoomConfig || await loadConfig(currentRoomCode) || getDefaultConfig()
@@ -306,7 +425,7 @@ async function admitPeer(peerId, pubkey, username) {
     messages: msgs.slice(-100),
     config: configWithName,
     proposals: activeProposals,
-    rooms,
+    readReceipts: Array.from(readReceipts.entries()).map(([reader, data]) => ({ reader, ...data })),
     pubkey: getIdentity()?.pubkey,
     username: getIdentity()?.username
   })
@@ -324,11 +443,9 @@ function getApprovedMemberCount() {
 
 function resolveUsernames(summary, payload) {
   if (!payload?.pubkey) return escapeHtml(summary)
-  const known = knownPeers.get(payload.pubkey)
-  const username = payload.username || known?.username
-  const shortKey = payload.pubkey.slice(2, 6)
-  const memberName = username ? `${username} (@${shortKey})` : pubKeyShort(payload.pubkey)
-  return escapeHtml(summary).replace(escapeHtml(username || pubKeyShort(payload.pubkey)), escapeHtml(memberName))
+  const rawName = payload.username || pubKeyShort(payload.pubkey)
+  const targetHTML = usernameHTML(payload.pubkey, payload.username, knownPeers)
+  return escapeHtml(summary).replace(escapeHtml(rawName), targetHTML)
 }
 
 function formatJoinRequestSummary(pubkey, username) {
@@ -346,20 +463,18 @@ async function verifySignature(pubkeyHex, signatureB64, data) {
   }
 }
 
-async function isValidIncomingMessage(msg) {
+async function isValidIncomingMessage(msg, skipPrevCheck) {
   if (msg.type === 'chat') {
     if (!msg.sig || !msg.author) return false
     const banList = currentRoomConfig?.ban_list || []
     const mutedList = currentRoomConfig?.muted_list || []
     if (banList.includes(msg.author) || mutedList.includes(msg.author)) return false
-    if (msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
+    if (msg.content?.text && msg.content.text.length > (currentRoomConfig?.max_msg_length || 10240)) return false
+    if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
     const expectedId = await sha256(msg.prev + msg.author + msg.ts + (msg.content?.text || ''))
     if (msg.id !== expectedId) return false
     const msgData = JSON.stringify({ type: msg.type, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
     return verifySignature(msg.author, msg.sig, msgData)
-  }
-  if (msg.type === 'system') {
-    return msg.author === 'system' && msg.content?.event && msg._trusted === false
   }
   return false
 }
@@ -422,6 +537,7 @@ async function handlePeerLeave(peerId) {
   }
   peerPubkeys.delete(peerId)
   pendingJoins.delete(peerId)
+  peerGuard.cleanupPeer(peerId, pubkey)
 
   const memberCount = getApprovedMemberCount()
   if (memberCount <= 1) {
@@ -450,6 +566,7 @@ function isAuthorizedSender(senderPubkey) {
 async function handlePeerMessage(data, peerId) {
   if (!data || !data.type) return
   if (data.roomCode && data.roomCode !== currentRoomCode) return
+  if (!peerGuard.checkPeerEventRate(peerId)) return
   try {
     const serialized = JSON.stringify(data)
     if (serialized.length > MAX_MESSAGE_SIZE) return
@@ -568,12 +685,13 @@ async function handlePeerMessage(data, peerId) {
     }
     const senderPubkey = peerPubkeys.get(peerId)
     if (!isAuthorizedSender(senderPubkey)) return
+    const wasPending = !isApproved
     isApproved = false
     const el = document.getElementById('approval-overlay')
     if (el) el.style.display = 'flex'
     await addRoom(currentRoomCode, currentRoomConfig?.name || formatRoomCode(currentRoomCode), 'pending')
     renderSidebar(getIdentity(), getRooms())
-    toast('Waiting for room approval...', 'info')
+    if (!wasPending) toast('Waiting for room approval...', 'info')
     const expiry = currentRoomConfig?.quick_expiry_ms || 3600000
     if (joinExpiryTimer) clearTimeout(joinExpiryTimer)
     joinExpiryTimer = setTimeout(async () => {
@@ -590,6 +708,8 @@ async function handlePeerMessage(data, peerId) {
         pendingJoins.clear()
         pendingProposals = []
         seenMessageIds.clear()
+        readReceipts.clear()
+        lastSentReadId = null
         isApproved = true
         const overlay = document.getElementById('approval-overlay')
         if (overlay) overlay.style.display = 'none'
@@ -618,6 +738,8 @@ async function handlePeerMessage(data, peerId) {
     pendingJoins.clear()
     pendingProposals = []
     seenMessageIds.clear()
+    readReceipts.clear()
+    lastSentReadId = null
     isApproved = true
     const overlay = document.getElementById('approval-overlay')
     if (overlay) overlay.style.display = 'none'
@@ -642,13 +764,14 @@ async function handlePeerMessage(data, peerId) {
     if (!wasAlreadyApproved) {
       toast('You\'ve been approved! Welcome to the room.', 'success')
       requestConfigFromPeers()
+      sendToPeer(peerId, { type: 'read_receipt_request', roomCode: currentRoomCode })
     }
     if (data.messages) {
       let newCount = 0
       const messages = data.messages.slice(0, MAX_SYNC_MESSAGES)
       for (const msg of messages) {
         if (!seenMessageIds.has(msg.id)) {
-          if (await isValidIncomingMessage(msg)) {
+          if (await isValidIncomingMessage(msg, true)) {
             await saveMessage(currentRoomCode, msg)
             seenMessageIds.add(msg.id)
             newCount++
@@ -691,18 +814,19 @@ async function handlePeerMessage(data, peerId) {
       refreshRoomStatus()
       renderSidebar(getIdentity(), getRooms())
     }
-    if (data.rooms && Array.isArray(data.rooms)) {
-      for (const room of data.rooms) {
-        if (room.code && !getRooms().find(r => r.code === room.code)) {
-          await addRoom(room.code, room.name || formatRoomCode(room.code), 'active')
-        }
-      }
-      renderSidebar(getIdentity(), getRooms())
-    }
     if (data.proposals && Array.isArray(data.proposals)) {
       for (const p of data.proposals) {
         if (!pendingProposals.find(existing => existing.id === p.id)) {
           if (await isValidProposal(p)) {
+            const allowList = currentRoomConfig?.allow_list || []
+            const creator = currentRoomConfig?.creator
+            if (!allowList.includes(p.author) && p.author !== creator) continue
+            const pBanList = currentRoomConfig?.proposal_ban_list || []
+            const pBan = pBanList.find(b => b.pubkey === p.author && (b.expires === null || b.expires > Date.now()))
+            if (pBan) continue
+            const maxProposals = currentRoomConfig?.max_proposals || 3
+            const activeCount = pendingProposals.filter(ep => ep.author === p.author && !ep.resolved && ep.expires > Date.now()).length
+            if (activeCount >= maxProposals) continue
             if (p.votes && p.votes.length > 0) {
               p.votes = await filterValidVotes(p.votes)
             }
@@ -712,6 +836,17 @@ async function handlePeerMessage(data, peerId) {
         }
       }
       renderActiveProposals()
+    }
+    if (data.readReceipts && Array.isArray(data.readReceipts)) {
+      for (const r of data.readReceipts) {
+        if (r.reader && r.lastReadId) {
+          const existing = readReceipts.get(r.reader)
+          if (!existing || (r.ts && r.ts > existing.ts)) {
+            readReceipts.set(r.reader, { lastReadId: r.lastReadId, ts: r.ts || 0, username: r.username || null })
+            saveReadReceipt(currentRoomCode, { reader: r.reader, username: r.username || null, lastReadId: r.lastReadId, ts: r.ts || 0 }).catch(() => {})
+          }
+        }
+      }
     }
     return
   }
@@ -764,9 +899,10 @@ async function handlePeerMessage(data, peerId) {
     let newCount = 0
     for (const msg of data.messages) {
       if (!seenMessageIds.has(msg.id)) {
-        if (await isValidIncomingMessage(msg)) {
+        if (await isValidIncomingMessage(msg, true)) {
           await saveMessage(currentRoomCode, msg)
           seenMessageIds.add(msg.id)
+          registerMessageId(currentRoomCode, msg.id)
           newCount++
         }
       }
@@ -779,6 +915,15 @@ async function handlePeerMessage(data, peerId) {
       for (const p of data.proposals) {
         if (!pendingProposals.find(existing => existing.id === p.id)) {
           if (await isValidProposal(p)) {
+            const allowList = currentRoomConfig?.allow_list || []
+            const creator = currentRoomConfig?.creator
+            if (!allowList.includes(p.author) && p.author !== creator) continue
+            const pBanList = currentRoomConfig?.proposal_ban_list || []
+            const pBan = pBanList.find(b => b.pubkey === p.author && (b.expires === null || b.expires > Date.now()))
+            if (pBan) continue
+            const maxProposals = currentRoomConfig?.max_proposals || 3
+            const activeCount = pendingProposals.filter(ep => ep.author === p.author && !ep.resolved && ep.expires > Date.now()).length
+            if (activeCount >= maxProposals) continue
             if (p.votes && p.votes.length > 0) {
               p.votes = await filterValidVotes(p.votes)
             }
@@ -788,6 +933,17 @@ async function handlePeerMessage(data, peerId) {
         }
       }
       renderActiveProposals()
+    }
+    if (data.readReceipts && Array.isArray(data.readReceipts)) {
+      for (const r of data.readReceipts) {
+        if (r.reader && r.lastReadId) {
+          const existing = readReceipts.get(r.reader)
+          if (!existing || (r.ts && r.ts > existing.ts)) {
+            readReceipts.set(r.reader, { lastReadId: r.lastReadId, ts: r.ts || 0, username: r.username || null })
+            saveReadReceipt(currentRoomCode, { reader: r.reader, username: r.username || null, lastReadId: r.lastReadId, ts: r.ts || 0 }).catch(() => {})
+          }
+        }
+      }
     }
     if (newCount > 0) {
       await refreshMessageList()
@@ -802,12 +958,18 @@ async function handlePeerMessage(data, peerId) {
     const mutedList = currentRoomConfig?.muted_list || []
     if (data.author && (banList.includes(data.author) || mutedList.includes(data.author))) return
     if (!data.sig || !data.author) return
+    const allowList = currentRoomConfig?.allow_list || []
+    if (!allowList.includes(data.author) && data.author !== currentRoomConfig?.creator) return
+    if (data.content?.text && data.content.text.length > (currentRoomConfig?.max_msg_length || 10240)) return
+    if (data.ts && !peerGuard.validateTimestamp(data.ts)) return
+    if (!peerGuard.checkChatRateLimit(data.author, currentRoomConfig)) return
     const expectedId = await sha256(data.prev + data.author + data.ts + (data.content?.text || ''))
     if (data.id !== expectedId) return
     const msgData = JSON.stringify({ type: data.type, id: data.id, prev: data.prev, author: data.author, ts: data.ts, content: data.content })
     const valid = await verifySignature(data.author, data.sig, msgData)
     if (!valid) return
     seenMessageIds.add(data.id)
+    registerMessageId(currentRoomCode, data.id)
     await saveMessage(currentRoomCode, data)
     if (data.author && data.username) {
       knownPeers.set(data.author, { pubkey: data.author, username: data.username })
@@ -815,14 +977,25 @@ async function handlePeerMessage(data, peerId) {
     await refreshMessageList()
   }
 
-  if (data.type === 'system') {
-    if (seenMessageIds.has(data.id)) return
-    seenMessageIds.add(data.id)
-    if (data.content?.event === 'peer_join' || data.content?.event === 'peer_leave') return
-    await saveMessage(currentRoomCode, data)
+  if (data.type === 'read_receipt') {
+    if (!data.reader || !data.lastReadId) return
+    const allowList = currentRoomConfig?.allow_list || []
+    if (!allowList.includes(data.reader) && data.reader !== currentRoomConfig?.creator) return
+    const existing = readReceipts.get(data.reader)
+    if (existing && existing.ts >= data.ts) return
+    if (data.sig) {
+      const receiptData = JSON.stringify({ type: data.type, reader: data.reader, lastReadId: data.lastReadId, ts: data.ts })
+      const valid = await verifySignature(data.reader, data.sig, receiptData)
+      if (!valid) return
+    }
+    readReceipts.set(data.reader, { lastReadId: data.lastReadId, ts: data.ts, username: data.username || null })
+    if (data.username) knownPeers.set(data.reader, { pubkey: data.reader, username: data.username })
+    await saveReadReceipt(currentRoomCode, { reader: data.reader, username: data.username || null, lastReadId: data.lastReadId, ts: data.ts })
     await refreshMessageList()
     return
   }
+
+  if (data.type === 'system') return
 
   if (data.type === 'proposal') {
     if (!await isValidProposal(data)) return
@@ -839,9 +1012,8 @@ async function handlePeerMessage(data, peerId) {
     if (pBan) return
     const allowList = currentRoomConfig?.allow_list || []
     const creator = currentRoomConfig?.creator
-    const isApprovedAuthor = allowList.includes(data.author) || data.author === creator
-    const isKnownPeer = [...peerPubkeys.values()].includes(data.author)
-    if (!isApprovedAuthor && !isKnownPeer && (data.action !== 'join' || data.payload?.pubkey !== data.author)) return
+    if (!allowList.includes(data.author) && data.author !== creator) return
+    if (!peerGuard.checkProposalCooldown(data.author, currentRoomConfig)) return
     // Enforce max_proposals limit on incoming proposals per author
     const maxProposals = currentRoomConfig?.max_proposals || 3
     const activeCountBefore = pendingProposals.filter(p => p.author === data.author && !p.resolved && p.expires > Date.now()).length
@@ -861,10 +1033,12 @@ async function handlePeerMessage(data, peerId) {
       if (!data.sig || !data.voter) return
       const allowList = currentRoomConfig?.allow_list || []
       const creator = currentRoomConfig?.creator
-      const isKnownVoter = [...peerPubkeys.values()].includes(data.voter)
-      if (!allowList.includes(data.voter) && data.voter !== creator && !isKnownVoter) return
+      if (!allowList.includes(data.voter) && data.voter !== creator) return
       const banList = currentRoomConfig?.ban_list || []
       if (banList.includes(data.voter)) return
+      const mutedList = currentRoomConfig?.muted_list || []
+      if (mutedList.includes(data.voter)) return
+      if (!peerGuard.checkVoteRateLimit(data.voter)) return
       if (hasVoted(currentRoomCode, data.proposalId, data.voter)) {
         const existingLocalVote = proposal.votes?.find(v => v.voter === data.voter)
         if (existingLocalVote && existingLocalVote.ts >= data.ts) return
@@ -883,6 +1057,7 @@ async function handlePeerMessage(data, peerId) {
       }
       if (currentRoomCode) await saveProposal(currentRoomCode, proposal)
       renderActiveProposals()
+        if (proposal.resolved) return
         const result = tallyVotes(proposal, getApprovedMemberCount())
         if (result.passed) {
           proposal.resolved = true
@@ -891,6 +1066,10 @@ async function handlePeerMessage(data, peerId) {
           await saveProposal(currentRoomCode, proposal)
           await applyProposal(proposal)
           pendingProposals = pendingProposals.filter(p => p.id !== proposal.id)
+          const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_passed', {
+            text: `${proposal.join_request ? '✅' : 'Proposal passed'} ${proposal.summary} (${(proposal.votes || []).filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
+          })
+          await refreshMessageList()
           renderActiveProposals()
         } else if (result.failed) {
           proposal.resolved = true
@@ -906,9 +1085,27 @@ async function handlePeerMessage(data, peerId) {
               }
             }
           }
+          const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_defeated', {
+            text: `❌ ${proposal.join_request ? 'Join request denied' : 'Proposal defeated'} ${proposal.summary} (${(proposal.votes || []).filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
+          })
+          await refreshMessageList()
           renderActiveProposals()
         }
     }
+  }
+
+  if (data.type === 'read_receipt_request') {
+    if (lastSentReadId && currentRoomCode) {
+      const identity = getIdentity()
+      if (identity) {
+        const receipt = { type: 'read_receipt', reader: identity.pubkey, username: identity.username, lastReadId: lastSentReadId, ts: Date.now(), sig: '' }
+        identitySign(JSON.stringify({ type: receipt.type, reader: receipt.reader, lastReadId: receipt.lastReadId, ts: receipt.ts })).then(sig => {
+          receipt.sig = sig
+          sendToPeer(peerId, { ...receipt, roomCode: currentRoomCode })
+        }).catch(() => {})
+      }
+    }
+    return
   }
 
   if (data.type === 'config_update') {
@@ -919,6 +1116,13 @@ async function handlePeerMessage(data, peerId) {
     
     if (appliedConfigUpdates.has(proposal.id)) return
     if (proposal.expires && proposal.expires < Date.now()) return
+
+    const proposalAllowList = currentRoomConfig?.allow_list || []
+    const proposalCreator = currentRoomConfig?.creator
+    if (!proposalAllowList.includes(proposal.author) && proposal.author !== proposalCreator) return
+    const proposalPBanList = currentRoomConfig?.proposal_ban_list || []
+    const proposalPBan = proposalPBanList.find(b => b.pubkey === proposal.author && (b.expires === null || b.expires > Date.now()))
+    if (proposalPBan) return
     
     const validVotes = []
     const allowList = currentRoomConfig?.allow_list || []
@@ -959,16 +1163,12 @@ async function handlePeerMessage(data, peerId) {
         }
         break
       }
-      case 'ban': {
-        const banList = [...(currentRoomConfig?.ban_list || [])]
-        const alreadyBanned = banList.includes(payload.pubkey)
-        if (!alreadyBanned) banList.push(payload.pubkey)
-        const allowListAfterBan = [...(currentRoomConfig?.allow_list || [])].filter(pk => pk !== payload.pubkey)
-        const allowListChanged = JSON.stringify(currentRoomConfig?.allow_list || []) !== JSON.stringify(allowListAfterBan)
-        if (!alreadyBanned || allowListChanged) {
-          configChanges.ban_list = banList
-          configChanges.allow_list = allowListAfterBan
-        }
+      case 'kick': {
+        const kickBanList = [...(currentRoomConfig?.ban_list || [])]
+        if (!kickBanList.includes(payload.pubkey)) kickBanList.push(payload.pubkey)
+        const kickAllowList = [...(currentRoomConfig?.allow_list || [])].filter(pk => pk !== payload.pubkey)
+        configChanges.ban_list = kickBanList
+        configChanges.allow_list = kickAllowList
         break
       }
       case 'join': {
@@ -976,13 +1176,6 @@ async function handlePeerMessage(data, peerId) {
         if (!allowList.includes(payload.pubkey)) {
           allowList.push(payload.pubkey)
           configChanges.allow_list = allowList
-        }
-        break
-      }
-      case 'kick': {
-        const allowList = [...(currentRoomConfig?.allow_list || [])]
-        if (allowList.includes(payload.pubkey)) {
-          configChanges.allow_list = allowList.filter(pk => pk !== payload.pubkey)
         }
         break
       }
@@ -1022,7 +1215,7 @@ async function handlePeerMessage(data, peerId) {
         const msgs = await db.getMessages(currentRoomCode)
         const targetMsg = msgs.find(m => m.id === payload.message_id)
         if (targetMsg) {
-          const tombstone = { ...targetMsg, content: { text: '[message deleted]', event: 'deleted' }, _deleted: true }
+          const tombstone = { id: targetMsg.id, type: targetMsg.type, author: targetMsg.author, ts: targetMsg.ts, content: { text: '[message deleted]', event: 'deleted' }, _deleted: true }
           await db.saveMessage(currentRoomCode, tombstone)
           await refreshMessageList()
         }
@@ -1035,6 +1228,10 @@ async function handlePeerMessage(data, peerId) {
     appliedConfigUpdates.add(proposal.id)
     
     if (Object.keys(configChanges).length === 0 && action !== 'delete_message') return
+
+    const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_applied', {
+      text: `${proposal.join_request ? '✅' : 'Proposal applied'} ${proposal.summary || (proposal.action + ' proposal')} (${(proposal.votes || []).filter(v => v.approve).length}/${getApprovedMemberCount()} approved)`
+    })
     
     currentRoomConfig = { ...currentRoomConfig, ...configChanges }
     currentRoomConfig.config_version = (currentRoomConfig.config_version || 0) + 1
@@ -1146,9 +1343,10 @@ function handleRelayMessage(data) {
       let newCount = 0
       for (const msg of data.messages) {
         if (!seenMessageIds.has(msg.id)) {
-          if (await isValidIncomingMessage(msg)) {
+          if (await isValidIncomingMessage(msg, true)) {
             await saveMessage(currentRoomCode, msg)
             seenMessageIds.add(msg.id)
+            registerMessageId(currentRoomCode, msg.id)
             newCount++
           }
         }
@@ -1158,6 +1356,21 @@ function handleRelayMessage(data) {
         toast(`Synced ${newCount} message${newCount !== 1 ? 's' : ''} from relay`, 'success')
       }
     })()
+  }
+  if (data.type === 'read_receipt' && data.reader && data.lastReadId) {
+    handlePeerMessage(data, 'relay')
+  }
+  if (data.type === 'read_receipt_request') {
+    if (lastSentReadId && currentRoomCode) {
+      const identity = getIdentity()
+      if (identity) {
+        const receipt = { type: 'read_receipt', reader: identity.pubkey, username: identity.username, lastReadId: lastSentReadId, ts: Date.now(), sig: '' }
+        identitySign(JSON.stringify({ type: receipt.type, reader: receipt.reader, lastReadId: receipt.lastReadId, ts: receipt.ts })).then(sig => {
+          receipt.sig = sig
+          sendToRelayRaw({ ...receipt, roomCode: currentRoomCode })
+        }).catch(() => {})
+      }
+    }
   }
 }
 
@@ -1215,9 +1428,10 @@ function renderActiveProposals() {
       ? `<button class="btn btn-ghost btn-sm" data-ban-pubkey="${proposal.payload.pubkey}" data-ban-username="${proposal.payload.username || ''}" title="Propose ban">🚫</button>`
       : ''
 
+    const proposalAuthor = usernameHTML(proposal.author, proposal.username, knownPeers)
     const proposalText = proposal.join_request
-      ? `Request: <span class="msg-author" data-pubkey="${proposal.payload.pubkey}">${escapeHtml(proposal.summary.replace(' is requesting to join this room', ''))}</span> is requesting to join this room`
-      : `🗳️ <span class="msg-author" data-pubkey="${proposal.author}">${(() => { const s = proposal.author.slice(2, 6); const n = proposal.username ? `${escapeHtml(proposal.username)} (@${s})` : `@${s}…`; return n })()}</span> proposed: ${summary}`
+      ? `Request: ${usernameHTML(proposal.payload.pubkey, proposal.payload.username, knownPeers)} is requesting to join this room`
+      : `${proposalAuthor} proposed: ${summary}`
 
     banner.innerHTML = `
       <span class="proposal-text">${proposalText}</span>
@@ -1230,6 +1444,59 @@ function renderActiveProposals() {
     `
     container.appendChild(banner)
   }
+
+  const activeCount = pendingProposals.filter(p => !p.resolved && p.expires > Date.now()).length
+  const badge = $('#proposals-badge')
+  if (badge) {
+    badge.textContent = activeCount
+    badge.style.display = activeCount > 0 ? 'flex' : 'none'
+  }
+
+  if ($('#proposals-panel')?.classList.contains('open')) renderProposalsPanel()
+}
+
+function renderProposalsPanel() {
+  const list = $('#proposals-panel-list')
+  if (!list) return
+  list.innerHTML = ''
+  const active = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
+  if (active.length === 0) {
+    list.innerHTML = '<p class="hint" style="text-align:center;padding:var(--sp-4) 0">No active proposals</p>'
+    return
+  }
+  active.forEach(proposal => {
+    const banner = document.createElement('div')
+    banner.className = 'vote-banner'
+    banner.dataset.proposalId = proposal.id
+
+    const yesCount = (proposal.votes || []).filter(v => v.approve).length
+    const noCount = (proposal.votes || []).filter(v => !v.approve).length
+    const totalMembers = getApprovedMemberCount()
+    const remaining = Math.max(0, Math.round((proposal.expires - Date.now()) / 60000))
+    const summary = proposal.join_request ? proposal.summary : resolveUsernames(proposal.summary, proposal.payload)
+    const identity = getIdentity()
+    const myVote = (proposal.votes || []).find(v => v.voter === identity?.pubkey)
+
+    const banBtn = proposal.action === 'join' && proposal.payload?.pubkey
+      ? `<button class="btn btn-ghost btn-sm" data-ban-pubkey="${proposal.payload.pubkey}" data-ban-username="${proposal.payload.username || ''}" title="Propose ban">🚫</button>`
+      : ''
+
+    const proposalAuthor = usernameHTML(proposal.author, proposal.username, knownPeers)
+    const proposalText = proposal.join_request
+      ? `Request: ${usernameHTML(proposal.payload.pubkey, proposal.payload.username, knownPeers)} is requesting to join this room`
+      : `${proposalAuthor} proposed: ${summary}`
+
+    banner.innerHTML = `
+      <span class="proposal-text">${proposalText}</span>
+      <span class="vote-info">${yesCount + noCount}/${totalMembers} voted · ${remaining}m left${myVote ? ` · you voted ${myVote.approve ? '👍' : '👎'}` : ''}</span>
+      <div class="vote-btns">
+        <button class="btn btn-ghost btn-sm${myVote?.approve ? ' active' : ''}" data-vote-yes="${proposal.id}">👍 ${yesCount}</button>
+        <button class="btn btn-ghost btn-sm${myVote && !myVote.approve ? ' active' : ''}" data-vote-no="${proposal.id}">👎 ${noCount}</button>
+        ${banBtn}
+      </div>
+    `
+    list.appendChild(banner)
+  })
 }
 
 async function wireEvents() {
@@ -1314,7 +1581,7 @@ async function wireEvents() {
     }
   })
 
-  $('#btn-new-room')?.addEventListener('click', () => showModal('newroom'))
+  $('#btn-new-room')?.addEventListener('click', () => { showModal('newroom'); const inp = $('#input-room-name'); if (inp) inp.value = '' })
 
   $('#input-room-name')?.addEventListener('input', (e) => {
     $('#btn-newroom-confirm').disabled = !e.target.value.trim()
@@ -1401,6 +1668,8 @@ async function wireEvents() {
             pendingJoins.clear()
             pendingProposals = []
             seenMessageIds.clear()
+            readReceipts.clear()
+            lastSentReadId = null
             isApproved = true
             const overlay = document.getElementById('approval-overlay')
             if (overlay) overlay.style.display = 'none'
@@ -1443,6 +1712,8 @@ async function wireEvents() {
     pendingJoins.clear()
     pendingProposals = []
     seenMessageIds.clear()
+    readReceipts.clear()
+    lastSentReadId = null
     isApproved = true
     const overlay = document.getElementById('approval-overlay')
     if (overlay) overlay.style.display = 'none'
@@ -1470,6 +1741,8 @@ async function wireEvents() {
     pendingJoins.clear()
     pendingProposals = []
     seenMessageIds.clear()
+    readReceipts.clear()
+    lastSentReadId = null
     isApproved = true
     const overlay = document.getElementById('approval-overlay')
     if (overlay) overlay.style.display = 'none'
@@ -1517,6 +1790,16 @@ async function wireEvents() {
     }
   })
 
+  $('#btn-proposals')?.addEventListener('click', () => {
+    const panel = $('#proposals-panel')
+    panel.classList.toggle('open')
+    if (panel.classList.contains('open')) renderProposalsPanel()
+  })
+
+  $('#btn-close-proposals')?.addEventListener('click', () => {
+    $('#proposals-panel')?.classList.remove('open')
+  })
+
   document.addEventListener('click', async (e) => {
     const author = e.target.closest('[data-pubkey]')
     if (author) {
@@ -1532,6 +1815,12 @@ async function wireEvents() {
       const ok = await confirm('Propose message deletion?', 'This will create a vote for all members to decide.')
       if (ok) {
         const me = getIdentity()
+        const pBanList = currentRoomConfig?.proposal_ban_list || []
+        const pBan = pBanList.find(b => b.pubkey === me?.pubkey)
+        if (pBan && (pBan.expires === null || pBan.expires > Date.now())) {
+          toast('Your proposal rights have been revoked in this room', 'error')
+          return
+        }
         const activeCount = pendingProposals.filter(p => p.author === me?.pubkey && !p.resolved && p.expires > Date.now()).length
         const maxProposals = currentRoomConfig?.max_proposals || 3
         if (activeCount >= maxProposals) {
@@ -1539,18 +1828,15 @@ async function wireEvents() {
           return
         }
         try {
-          let msgPreview = ''
-          try {
-            const db = await import('./storage.js')
-            const msgs = await db.getMessages(currentRoomCode)
-            const target = msgs.find(m => m.id === delBtn.dataset.deleteMsg)
-            if (target?.content?.text) msgPreview = (target.content.text).trim()
-          } catch {}
+          const msgEl = delBtn.closest('.message')
+          const msgTextEl = msgEl?.querySelector('.msg-text')
+          const preview = (msgTextEl?.textContent || '').trim().slice(0, 120)
           const proposal = await createProposal(currentRoomCode, 'moderation', 'delete_message', {
             message_id: delBtn.dataset.deleteMsg,
             author: delBtn.dataset.deleteAuthor,
             username: delBtn.dataset.deleteUsername,
-            text: msgPreview
+            pubkey: delBtn.dataset.deleteAuthor,
+            preview
           })
           pendingProposals.push(proposal)
           broadcast({ ...proposal, roomCode: currentRoomCode })
@@ -1609,15 +1895,6 @@ async function wireEvents() {
       toast(`Too many active proposals (max ${maxProposals})`, 'error')
       return
     }
-    const cooldown = currentRoomConfig?.proposal_cooldown || 300000
-    const lastProposal = pendingProposals
-      .filter(p => p.author === getIdentity()?.pubkey)
-      .sort((a, b) => b.created - a.created)[0]
-    if (lastProposal && Date.now() - lastProposal.created < cooldown) {
-      const remainingSec = Math.ceil((cooldown - (Date.now() - lastProposal.created)) / 1000)
-      toast(`Wait ${remainingSec}s before creating another proposal`, 'error')
-      return
-    }
     const category = $('#select-proposal-category').value
     const action = $('#select-proposal-action')?.value || 'change_name'
     const payload = getProposalPayload(action)
@@ -1655,9 +1932,11 @@ async function wireEvents() {
       showHome()
     }
   })
+
   $('#btn-back-settings')?.addEventListener('click', () => {
     showView('room')
     showEmptyState(!currentRoomCode)
+    if (currentRoomCode) refreshMessageList()
   })
 
   $('#btn-update-username')?.addEventListener('click', async () => {
@@ -1945,7 +2224,55 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     showEmptyState(false)
     closeMobileSidebar()
   }
-  
+
+  $$('details').forEach(d => {
+    const summary = d.querySelector('summary')
+    const content = d.querySelector('.details-content')
+    if (!summary || !content) return
+    let animating = false
+    summary.addEventListener('click', e => {
+      e.preventDefault()
+      if (animating) return
+      animating = true
+      const opening = !d.open
+      if (opening) {
+        d.open = true
+        content.style.maxHeight = '0px'
+        content.style.opacity = '0'
+        content.offsetHeight
+        content.style.maxHeight = content.scrollHeight + 'px'
+        content.style.opacity = '1'
+      } else {
+        const h = content.scrollHeight
+        d.classList.add('closing')
+        content.style.maxHeight = h + 'px'
+        content.style.opacity = '1'
+        content.offsetHeight
+        content.style.maxHeight = '0px'
+        content.style.opacity = '0'
+      }
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        if (!opening) {
+          d.classList.remove('closing')
+          d.removeAttribute('open')
+        }
+        content.style.maxHeight = ''
+        content.style.opacity = ''
+        content.style.overflow = ''
+        animating = false
+      }
+      content.addEventListener('transitionend', function handler(ev) {
+        if (ev.target !== content || ev.propertyName !== 'max-height') return
+        content.removeEventListener('transitionend', handler)
+        finish()
+      })
+      setTimeout(finish, 400)
+    })
+  })
+
   $('#btn-sidebar-settings')?.addEventListener('click', (e) => {
     e.stopPropagation()
     openSettings()
@@ -1981,12 +2308,7 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     }
   })
   
-  $('#input-accent-custom')?.addEventListener('change', (e) => {
-    const color = e.target.value
-    setAccentColor(color)
-    applyAccentColor(color)
-    renderAccentPicker(color)
-  })
+
 
   $('#btn-clear-data')?.addEventListener('click', async () => {
     const ok = await confirm('Clear All Data?', 'This will permanently delete your identity and all messages. This cannot be undone.')
@@ -1996,6 +2318,148 @@ on('[data-remove-p2p]', 'click', (e, el) => {
       location.reload()
     }
   })
+
+  $('#btn-export-backup')?.addEventListener('click', () => {
+    exportScope = 'light'
+    showModal('export')
+    const scopeBtns = $$('#export-scope-toggle .btn')
+    scopeBtns.forEach(b => b.classList.toggle('active', b.dataset.scope === 'light'))
+    $('#export-scope-hint').textContent = 'Exports identity, rooms, and settings (no messages).'
+    $('#export-encrypt-toggle').checked = false
+    $('#export-password-group').style.display = 'none'
+    $('#export-password').value = ''
+    $('#export-password-confirm').value = ''
+    $('#export-password-error').style.display = 'none'
+  })
+
+  on('#export-scope-toggle .btn', 'click', (e, el) => {
+    exportScope = el.dataset.scope
+    $$('#export-scope-toggle .btn').forEach(b => b.classList.toggle('active', b === el))
+    $('#export-scope-hint').textContent = exportScope === 'full'
+      ? 'Exports everything including all messages. File may be large.'
+      : 'Exports identity, rooms, and settings (no messages).'
+  })
+
+  $('#export-encrypt-toggle')?.addEventListener('change', (e) => {
+    $('#export-password-group').style.display = e.target.checked ? '' : 'none'
+    $('#export-password-error').style.display = 'none'
+  })
+
+  $('#btn-export-cancel')?.addEventListener('click', () => hideModal('export'))
+
+  $('#btn-export-confirm')?.addEventListener('click', async () => {
+    const encrypt = $('#export-encrypt-toggle')?.checked
+    let password = null
+    if (encrypt) {
+      const pw = $('#export-password').value
+      const pw2 = $('#export-password-confirm').value
+      if (!pw || pw.length < 4) {
+        $('#export-password-error').textContent = 'Password must be at least 4 characters.'
+        $('#export-password-error').style.display = ''
+        return
+      }
+      if (pw !== pw2) {
+        $('#export-password-error').textContent = 'Passwords do not match.'
+        $('#export-password-error').style.display = ''
+        return
+      }
+      password = pw
+    }
+    try {
+      hideModal('export')
+      toast('Exporting backup...', 'info')
+      const data = await exportBackup(exportScope, password)
+      downloadBackup(data)
+      toast('Backup exported!', 'success')
+    } catch (e) {
+      toast('Export failed: ' + e.message, 'error')
+    }
+  })
+
+  async function startImportBackup() {
+    const fileData = await pickBackupFile()
+    if (!fileData) return
+    try {
+      const peeked = await peekBackup(fileData)
+      pendingImportFileData = fileData
+      if (peeked.encrypted) {
+        pendingImportData = { scope: peeked.scope, ts: peeked.ts, encrypted: true, data: null }
+        renderImportSummary(pendingImportData)
+        $('#import-password-group').style.display = ''
+        $('#import-password').value = ''
+        $('#import-password-error').style.display = 'none'
+      } else {
+        pendingImportData = { scope: peeked.scope, ts: peeked.ts, encrypted: false, data: peeked.data }
+        renderImportSummary(pendingImportData)
+        $('#import-password-group').style.display = 'none'
+      }
+      showModal('import')
+    } catch (e) {
+      toast('Failed to read backup: ' + e.message, 'error')
+    }
+  }
+
+  $('#btn-import-backup-settings')?.addEventListener('click', startImportBackup)
+  $('#btn-import-backup-welcome')?.addEventListener('click', startImportBackup)
+
+  $('#btn-import-cancel')?.addEventListener('click', () => {
+    pendingImportData = null
+    pendingImportFileData = null
+    hideModal('import')
+  })
+
+  $('#btn-import-confirm')?.addEventListener('click', async () => {
+    if (!pendingImportData) return
+    try {
+      let data = pendingImportData.data
+      if (pendingImportData.encrypted) {
+        const pw = $('#import-password').value
+        if (!pw) {
+          $('#import-password-error').textContent = 'Password required.'
+          $('#import-password-error').style.display = ''
+          return
+        }
+        try {
+          const result = await importBackup(pendingImportFileData, pw)
+          data = result.data
+        } catch (e) {
+          $('#import-password-error').textContent = 'Wrong password or corrupt backup.'
+          $('#import-password-error').style.display = ''
+          return
+        }
+      }
+      hideModal('import')
+      toast('Restoring backup...', 'info')
+      await leaveRoom()
+      await restoreBackup(data)
+      pendingImportData = null
+      pendingImportFileData = null
+      location.reload()
+    } catch (e) {
+      toast('Import failed: ' + e.message, 'error')
+      pendingImportData = null
+      pendingImportFileData = null
+    }
+  })
+
+  function renderImportSummary(parsed) {
+    const { scope, ts, data, encrypted } = parsed
+    const date = ts ? new Date(ts).toLocaleString() : 'Unknown'
+    const roomCount = data?.rooms?.length ?? (encrypted ? '(encrypted)' : '?')
+    const msgCount = data?.roomsData
+      ? Object.values(data.roomsData).reduce((sum, r) => sum + (r.messages?.length || 0), 0)
+      : (encrypted ? '(encrypted)' : 0)
+    const el = $('#import-backup-summary')
+    el.innerHTML = `
+      <div style="margin-bottom:8px">
+        <div><strong>Date:</strong> ${escapeHtml(date)}</div>
+        <div><strong>Scope:</strong> ${scope === 'full' ? 'Full (with messages)' : 'Identity & Config'}</div>
+        <div><strong>Rooms:</strong> ${roomCount}</div>
+        ${scope === 'full' ? `<div><strong>Messages:</strong> ${typeof msgCount === 'number' ? msgCount.toLocaleString() : msgCount}</div>` : ''}
+        <div><strong>Encrypted:</strong> ${encrypted ? 'Yes' : 'No'}</div>
+      </div>
+    `
+  }
 
   if (location.hash) {
     const code = normalizeRoomCode(location.hash.slice(1))
@@ -2045,7 +2509,6 @@ function renderProposalFields() {
     ],
     membership: [
       { value: 'kick', label: 'Kick a member' },
-      { value: 'ban', label: 'Ban a member' },
       { value: 'join', label: 'Approve a member to join' }
     ],
     moderation: [
@@ -2085,7 +2548,6 @@ function renderPayloadFields() {
       container.innerHTML = '<input type="text" id="proposal-name" class="input" placeholder="New room name" maxlength="64" aria-label="New room name">'
       break
     case 'kick':
-    case 'ban':
     case 'join':
     case 'mute':
     case 'unmute':
@@ -2114,7 +2576,6 @@ function getProposalPayload(action) {
       return { name }
     }
     case 'kick':
-    case 'ban':
     case 'join':
     case 'mute':
     case 'unmute':
@@ -2191,7 +2652,7 @@ async function handleVote(proposalId, approve) {
     await applyProposal(proposal)
     pendingProposals = pendingProposals.filter(p => p.id !== proposalId)
     const sysMsg = await createSystemMessage(currentRoomCode, 'proposal_passed', {
-      text: `${proposal.join_request ? '✅' : 'Proposal passed'}: ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
+      text: `${proposal.join_request ? '✅' : 'Proposal passed'} ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
     })
     broadcast({ ...sysMsg, roomCode: currentRoomCode })
     await refreshMessageList()
@@ -2212,7 +2673,7 @@ async function handleVote(proposalId, approve) {
       }
     }
     const defeatMsg = await createSystemMessage(currentRoomCode, 'proposal_defeated', {
-      text: `❌ ${proposal.join_request ? 'Join request denied' : 'Proposal defeated'}: ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
+      text: `❌ ${proposal.join_request ? 'Join request denied' : 'Proposal defeated'} ${proposal.summary} (${proposal.votes?.filter(v => v.approve).length || 0}/${getApprovedMemberCount()} approved, threshold ${(proposal.threshold * 100).toFixed(0)}%)`
     })
     broadcast({ ...defeatMsg, roomCode: currentRoomCode })
     await refreshMessageList()
@@ -2240,28 +2701,22 @@ async function applyProposal(proposal) {
       currentRoomConfig = await updateConfig(currentRoomCode, { encrypted: payload.enable })
       refreshRoomStatus()
       break
-    case 'ban':
-      const banList = currentRoomConfig.ban_list || []
-      if (!banList.includes(payload.pubkey)) banList.push(payload.pubkey)
-      const allowListAfterBan = (currentRoomConfig.allow_list || []).filter(pk => pk !== payload.pubkey)
-      currentRoomConfig = await updateConfig(currentRoomCode, { ban_list: banList, allow_list: allowListAfterBan })
+    case 'kick':
+      const kickBanList = currentRoomConfig.ban_list || []
+      if (!kickBanList.includes(payload.pubkey)) kickBanList.push(payload.pubkey)
+      const kickAllowList = (currentRoomConfig.allow_list || []).filter(pk => pk !== payload.pubkey)
+      currentRoomConfig = await updateConfig(currentRoomCode, { ban_list: kickBanList, allow_list: kickAllowList })
+      const kickPeerId = [...peerPubkeys.entries()].find(([_, pk]) => pk === payload.pubkey)?.[0]
+      if (kickPeerId) {
+        knownPeers.delete(payload.pubkey)
+        peerPubkeys.delete(kickPeerId)
+      }
       break
     case 'join': {
       const allowList = currentRoomConfig.allow_list || []
       if (!allowList.includes(payload.pubkey)) {
         allowList.push(payload.pubkey)
         currentRoomConfig = await updateConfig(currentRoomCode, { allow_list: allowList })
-      }
-      break
-    }
-    case 'kick': {
-      const kickPeerId = [...peerPubkeys.entries()].find(([_, pk]) => pk === payload.pubkey)?.[0]
-      if (kickPeerId) {
-        knownPeers.delete(payload.pubkey)
-        peerPubkeys.delete(kickPeerId)
-        const allowList = currentRoomConfig.allow_list || []
-        const updated = allowList.filter(pk => pk !== payload.pubkey)
-        currentRoomConfig = await updateConfig(currentRoomCode, { allow_list: updated })
       }
       break
     }
@@ -2302,7 +2757,7 @@ async function applyProposal(proposal) {
       const msgs = await db.getMessages(currentRoomCode)
       const targetMsg = msgs.find(m => m.id === payload.message_id)
       if (targetMsg) {
-        const tombstone = { ...targetMsg, content: { text: '[message deleted]', event: 'deleted' }, _deleted: true }
+        const tombstone = { id: targetMsg.id, type: targetMsg.type, author: targetMsg.author, ts: targetMsg.ts, content: { text: '[message deleted]', event: 'deleted' }, _deleted: true }
         await db.saveMessage(currentRoomCode, tombstone)
         await refreshMessageList()
       }

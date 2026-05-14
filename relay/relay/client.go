@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"encoding/json"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -13,11 +15,12 @@ const (
 	pongWait       = 60 * time.Second
 	pingPeriod     = (pongWait * 9) / 10
 	maxMessageSize = 32768
+	sendBufSize    = 256
 )
 
 type WebSocketHandler struct {
-	hub       *Hub
-	allowedFn func(r *http.Request) bool
+	hub     *Hub
+	upgrader websocket.Upgrader
 }
 
 func NewWebSocketHandler(hub *Hub, allowedOrigins []string) *WebSocketHandler {
@@ -26,7 +29,7 @@ func NewWebSocketHandler(hub *Hub, allowedOrigins []string) *WebSocketHandler {
 		allowed[o] = true
 	}
 
-	fn := func(r *http.Request) bool {
+	checkOrigin := func(r *http.Request) bool {
 		if len(allowed) == 0 {
 			return true
 		}
@@ -34,17 +37,18 @@ func NewWebSocketHandler(hub *Hub, allowedOrigins []string) *WebSocketHandler {
 		return allowed[origin]
 	}
 
-	return &WebSocketHandler{hub: hub, allowedFn: fn}
-}
-
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
+	return &WebSocketHandler{
+		hub: hub,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  1024,
+			WriteBufferSize: 1024,
+			CheckOrigin:     checkOrigin,
+		},
+	}
 }
 
 func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	upgrader.CheckOrigin = h.allowedFn
-	conn, err := upgrader.Upgrade(w, r, nil)
+	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("upgrade error: %v", err)
 		return
@@ -59,15 +63,13 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	client := &Client{
 		hub:           h.hub,
 		conn:          conn,
-		send:          make(chan []byte, 256),
+		send:          make(chan []byte, sendBufSize),
 		nonce:         nonce,
 		rateLimiter:   NewRateLimiter(h.hub.msgRate, h.hub.msgBurst),
 		authenticated: false,
 	}
 
-	h.hub.register <- client
-
-	challengeMsg, _ := jsonMarshal(map[string]string{"type": "challenge", "nonce": nonce})
+	challengeMsg, _ := json.Marshal(map[string]string{"type": "challenge", "nonce": nonce})
 	client.send <- challengeMsg
 
 	go client.writePump()
@@ -78,12 +80,19 @@ type Client struct {
 	hub           *Hub
 	conn          *websocket.Conn
 	send          chan []byte
+	closeOnce     sync.Once
 	nonce         string
 	pubkey        string
 	username      string
 	roomID        string
 	authenticated bool
 	rateLimiter   *RateLimiter
+}
+
+func (c *Client) closeSend() {
+	c.closeOnce.Do(func() {
+		close(c.send)
+	})
 }
 
 func (c *Client) readPump() {

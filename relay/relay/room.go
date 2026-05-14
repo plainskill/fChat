@@ -56,7 +56,7 @@ func (r *Room) broadcastExcept(data []byte, sender *Client) {
 		case c.send <- data:
 		default:
 			r.unsubscribe(c)
-			close(c.send)
+			c.closeSend()
 		}
 	}
 }

@@ -72,7 +72,6 @@ function formatProposalSummary(category, action, payload) {
     case 'change_name': return `Change room name to "${payload.name || '?'}"`
     case 'join': return `Allow ${memberName} to join the room`
     case 'kick': return `Kick ${memberName}`
-    case 'ban': return `Ban ${memberName}`
     case 'mute': return `Mute ${memberName}`
     case 'unmute': return `Unmute ${memberName}`
     case 'ban_proposals': return payload.duration_minutes === 0
@@ -81,8 +80,9 @@ function formatProposalSummary(category, action, payload) {
     case 'unban_proposals': return `Restore proposal rights to ${memberName}`
     case 'toggle_encryption': return `${payload.enable ? 'Enable' : 'Disable'} E2EE`
     case 'delete_message': {
-      const preview = payload.text ? (payload.text.length > 60 ? payload.text.substring(0, 60) + '...' : payload.text) : ''
-      return preview ? `Delete message: "${escapeHtml(preview)}"` : 'Delete a message'
+      const delName = payload.username || `@${(payload.author||'').slice(2,6)}…`
+      const preview = payload.preview ? `: "${payload.preview}"` : ''
+      return `Delete ${delName}'s message${preview}`
     }
     case 'change_threshold': return `Change vote threshold to ${payload.threshold}`
     default: return `${category}: ${action}`

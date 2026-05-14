@@ -1,4 +1,5 @@
 import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, escapeHtml } from './utils.js'
+import { setAccentColor, getCustomAccents, addCustomAccent } from './identity.js'
 
 const AVATAR_COLORS = [
   '#9d8ec7','#7a9ec7','#7ab8c7','#c77a8a','#c7a667','#8fb87a',
@@ -14,7 +15,8 @@ function avatarColor(str) {
 }
 
 function avatarInitial(name) {
-  return (name || '?')[0].toUpperCase()
+  const trimmed = (name || '?').replace(/^@/, '')
+  return trimmed[0].toUpperCase()
 }
 
 function avatarHTML(pubkey, name, size = 28) {
@@ -26,15 +28,19 @@ function avatarHTML(pubkey, name, size = 28) {
 
 export { avatarColor, avatarHTML }
 
+export function usernameHTML(pubkey, username, knownPeers) {
+  const name = username || knownPeers?.get(pubkey)?.username || null
+  const shortKey = pubkey.slice(2, 6)
+  const displayName = name ? `${name} (@${shortKey})` : `@${shortKey}\u2026`
+  return `${avatarHTML(pubkey, displayName, 20)}<span class="msg-author" data-pubkey="${pubkey}" style="color:${avatarColor(pubkey)}">${escapeHtml(displayName)}</span>`
+}
+
 export function showView(name) {
   const current = $('.content-view.active')
   const next = $(`#view-${name}`)
   if (current && current !== next) {
-    current.classList.add('leaving')
-    setTimeout(() => {
-      current.classList.remove('active', 'leaving')
-      if (next) { next.classList.add('active'); next.style.animation = 'none'; next.offsetHeight; next.style.animation = '' }
-    }, 150)
+    current.classList.remove('active')
+    if (next) { next.classList.add('active'); next.style.animation = 'none'; next.offsetHeight; next.style.animation = '' }
   } else if (next) {
     next.classList.add('active')
   }
@@ -152,12 +158,50 @@ export function toast(message, type = 'info', duration = 4000) {
     el.classList.toggle('toast-expanded')
   })
   container.appendChild(el)
-  setTimeout(() => {
+  let timeout = setTimeout(dismiss, duration)
+
+  let startX = 0, currentDx = 0, pressing = false
+  function onPointerDown(e) {
+    startX = e.clientX
+    currentDx = 0
+    pressing = true
+    el.classList.add('swiping')
+    clearTimeout(timeout)
+    el.setPointerCapture(e.pointerId)
+  }
+  function onPointerMove(e) {
+    if (!pressing) return
+    currentDx = e.clientX - startX
+    if (currentDx > 0) {
+      el.style.transform = `translateX(${currentDx}px)`
+      el.style.opacity = 1 - currentDx / 300
+    }
+  }
+  function onPointerUp() {
+    pressing = false
+    if (currentDx > 80) {
+      el.style.transform = `translateX(${currentDx}px)`
+      el.style.opacity = '0'
+      el.classList.remove('swiping')
+      el.classList.add('swiping-out')
+      setTimeout(() => el.remove(), 300)
+    } else {
+      el.classList.remove('swiping')
+      el.style.transform = ''
+      el.style.opacity = ''
+      timeout = setTimeout(dismiss, Math.max(500, duration))
+    }
+  }
+  el.addEventListener('pointerdown', onPointerDown)
+  el.addEventListener('pointermove', onPointerMove)
+  el.addEventListener('pointerup', onPointerUp)
+
+  function dismiss() {
     if (!el.classList.contains('toast-expanded')) {
       el.classList.add('leaving')
       setTimeout(() => el.remove(), 250)
     }
-  }, duration)
+  }
 }
 
 export function renderRecoveryPhrase(words) {
@@ -264,7 +308,7 @@ export function renderRoomStatus(status) {
   const el = $('#room-status')
   const parts = []
   if (status.memberCount !== undefined) parts.push(`<span class="status-item status-item-link" id="status-member-count" style="text-decoration:underline;cursor:pointer">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
-  if (status.voteThreshold !== undefined) parts.push(`<span class="status-item">\uD83D\uDDF3 ${Math.round(status.voteThreshold * 100)}%</span>`)
+  if (status.voteThreshold !== undefined) parts.push(`<span class="status-item"><span class="emoji">\uD83D\uDDF3</span> ${Math.round(status.voteThreshold * 100)}%</span>`)
   parts.push(`<span class="status-item"><span class="lock-icon">${status.encrypted ? '\uD83D\uDD12' : '\uD83D\uDD13'}</span> E2EE${status.encrypted ? '' : ' off'}</span>`)
   if (status.relayConnected) parts.push(`<span class="status-item">\u26A1 relay</span>`)
   if (status.configVerified === true) parts.push(`<span class="status-item" style="color:var(--success)">\u2713 config verified</span>`)
@@ -285,12 +329,26 @@ export function initRoomStatusClickHandlers() {
   })
 }
 
-export function renderMessages(messages, identity) {
+export function renderMessages(messages, identity, readReceipts, knownPeers) {
   const area = $('#message-area')
-  const empty = $('#room-empty')
-  if (empty) empty.style.display = messages.length > 0 ? 'none' : ''
+  _knownPeers = knownPeers
 
-  // Build set of already-rendered message IDs
+  const idToIndex = new Map()
+  messages.forEach((m, i) => { if (m.id) idToIndex.set(m.id, i) })
+
+  const readerLastIndex = new Map()
+  if (readReceipts) {
+    for (const [reader, data] of readReceipts) {
+      if (reader === identity?.pubkey) continue
+      const idx = idToIndex.get(data.lastReadId)
+      if (idx !== undefined) readerLastIndex.set(reader, idx)
+    }
+  }
+
+  area.querySelectorAll('.msg-read-rail').forEach(el => el.remove())
+
+  const wasAtBottom = area.scrollTop >= area.scrollHeight - area.clientHeight - 50
+
   const renderedIds = new Set()
   const renderedState = new Map()
   area.querySelectorAll('.message, .msg-system, .msg-deleted').forEach(el => {
@@ -306,7 +364,6 @@ export function renderMessages(messages, identity) {
   let lastTs = 0
   let currentGroup = null
   let newMessageCount = 0
-  let forceGroupHeader = false
 
   for (const msg of messages) {
     if (renderedIds.has(msg.id)) {
@@ -317,7 +374,7 @@ export function renderMessages(messages, identity) {
           const div = document.createElement('div')
           div.className = 'msg-deleted'
           div.dataset.id = msg.id
-          div.textContent = msg.content?.text || '[deleted]'
+          div.textContent = '[message deleted]'
           existingEl.replaceWith(div)
         }
       }
@@ -325,11 +382,11 @@ export function renderMessages(messages, identity) {
       if (msg.type === 'chat') {
         lastAuthor = msg.author
         lastTs = msg.ts
-        forceGroupHeader = true
+        const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
+        currentGroup = existingEl?.closest('.msg-group') || null
       } else if (msg.type === 'system' || msg._deleted) {
         lastAuthor = ''
         currentGroup = null
-        forceGroupHeader = false
       }
       continue
     }
@@ -360,7 +417,7 @@ export function renderMessages(messages, identity) {
       const div = document.createElement('div')
       div.className = 'msg-deleted'
       div.dataset.id = msg.id
-      div.textContent = msg.content?.text || '[deleted]'
+      div.textContent = '[message deleted]'
       fragment.appendChild(div)
       lastAuthor = ''
       currentGroup = null
@@ -373,8 +430,7 @@ export function renderMessages(messages, identity) {
       const username = isSelf ? identity.username : (msg.username || null)
       const shortKey = msg.author.slice(2, 6)
       const authorName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
-      const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor || forceGroupHeader
-      forceGroupHeader = false
+        const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
 
       if (gap) {
         currentGroup = document.createElement('div')
@@ -385,7 +441,7 @@ export function renderMessages(messages, identity) {
         header.innerHTML = `
           ${avatarHTML(msg.author, username || pubKeyShort(msg.author), 24)}
           <div class="msg-group-meta">
-            <span class="msg-author" style="color:${avatarColor(msg.author)}">${escapeHtml(authorName)}</span>
+            <span class="msg-author" data-pubkey="${msg.author}" style="color:${avatarColor(msg.author)}">${escapeHtml(authorName)}</span>
             <span class="msg-time-inline">${formatTime(msg.ts)}</span>
           </div>
         `
@@ -411,9 +467,9 @@ export function renderMessages(messages, identity) {
       delBtn.dataset.deleteMsg = msg.id
       delBtn.dataset.deleteAuthor = msg.author
       delBtn.dataset.deleteUsername = username
-      delBtn.title = 'Propose deletion'
-      delBtn.setAttribute('aria-label', 'Propose message deletion')
-      delBtn.textContent = '\uD83D\uDDD1'
+      delBtn.title = 'Delete Message'
+      delBtn.setAttribute('aria-label', 'Delete Message')
+      delBtn.textContent = '🗑️'
       div.appendChild(delBtn)
 
       if (currentGroup) currentGroup.appendChild(div)
@@ -425,10 +481,35 @@ export function renderMessages(messages, identity) {
   }
 
   if (fragment.childNodes.length > 0) {
-    const wasAtBottom = area.scrollTop >= area.scrollHeight - area.clientHeight - 50
     area.appendChild(fragment)
     if (wasAtBottom || newMessageCount <= 2) {
       requestAnimationFrame(() => { area.scrollTop = area.scrollHeight })
+    }
+  } else if (wasAtBottom) {
+    requestAnimationFrame(() => { area.scrollTop = area.scrollHeight })
+  }
+
+  if (readerLastIndex.size > 0) {
+    const msgReaders = new Map()
+    for (const [reader, lastIdx] of readerLastIndex) {
+      const msg = messages[lastIdx]
+      if (!msg || msg.type !== 'chat') continue
+      if (msg.author === reader) continue
+      if (!msgReaders.has(lastIdx)) msgReaders.set(lastIdx, [])
+      msgReaders.get(lastIdx).push({ pubkey: reader, username: _knownPeers?.get(reader)?.username || null })
+    }
+    for (const [lastIdx, readers] of msgReaders) {
+      const msg = messages[lastIdx]
+      const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
+      if (!existingEl) continue
+      const first = readers[0]
+      const extra = readers.length - 1
+      const firstName = first.username || pubKeyShort(first.pubkey)
+      const rail = document.createElement('div')
+      rail.className = 'msg-read-rail'
+      const allPubkeys = readers.map(r => r.pubkey).join(',')
+      rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${first.pubkey}" data-read-all-pubkeys="${escapeHtml(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
+      existingEl.appendChild(rail)
     }
   }
 }
@@ -542,8 +623,10 @@ export function renderAccentPicker(currentAccent) {
     { name: 'Sage', color: '#8fb87a' }
   ]
   
-  const isCustom = !presets.some(p => p.color === currentAccent)
-  container.innerHTML = presets.map(p => `
+  const customs = getCustomAccents().map(c => ({ name: c, color: c }))
+  const all = [...presets, ...customs]
+  
+  container.innerHTML = all.map(p => `
     <div class="accent-swatch${p.color === currentAccent ? ' active' : ''}" 
          data-accent="${p.color}" 
          style="background:linear-gradient(135deg,${p.color},color-mix(in srgb,${p.color} 80%,var(--text)))" 
@@ -552,17 +635,20 @@ export function renderAccentPicker(currentAccent) {
          tabindex="0" 
          aria-label="Accent color: ${p.name}"></div>
   `).join('') + `
-    <div class="accent-custom${isCustom ? ' active' : ''}" title="Custom color">
-      <input type="color" id="input-accent-custom" value="${currentAccent}" aria-label="Custom accent color">
-      <div class="accent-custom-preview" style="background:${currentAccent}"></div>
+    <div class="accent-add" title="Add a color" role="button" tabindex="0" aria-label="Add a color">
+      <input type="color" id="input-accent-custom" value="${currentAccent}" aria-label="Add a custom accent color">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
     </div>
   `
   
-  const preview = container.querySelector('.accent-custom-preview')
   const customInput = $('#input-accent-custom')
-  if (customInput && preview) {
-    customInput.addEventListener('input', (e) => {
-      preview.style.background = e.target.value
+  if (customInput) {
+    customInput.addEventListener('change', (e) => {
+      const color = e.target.value
+      addCustomAccent(color)
+      setAccentColor(color)
+      applyAccentColor(color)
+      renderAccentPicker(color)
     })
   }
 }
@@ -618,4 +704,60 @@ export function closeMobileSidebar() {
   }
 }
 
+let _knownPeers = null
+let _activeTooltip = null
+
+function showReadTooltip(pubkeys, anchorEl) {
+  if (!Array.isArray(pubkeys)) pubkeys = [pubkeys]
+  dismissReadTooltip()
+  const tip = document.createElement('div')
+  tip.className = 'msg-read-tooltip'
+  tip.innerHTML = pubkeys.map(pk => {
+    const known = _knownPeers?.get(pk)
+    const username = known?.username || null
+    const shortKey = pk.slice(2, 6)
+    const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
+    return `<div class="msg-read-tooltip-row"><span class="msg-read-tooltip-name" style="color:${avatarColor(pk)}">${escapeHtml(displayName)}</span><span class="msg-read-tooltip-pubkey" data-copy-pubkey="${pk}">${pk}</span></div>`
+  }).join('')
+  document.body.appendChild(tip)
+  const rect = anchorEl.getBoundingClientRect()
+  let left = rect.right + 6
+  let top = rect.top + rect.height / 2 - tip.offsetHeight / 2
+  if (left + tip.offsetWidth > window.innerWidth - 8) left = rect.left - tip.offsetWidth - 6
+  if (top < 8) top = 8
+  if (top + tip.offsetHeight > window.innerHeight - 8) top = window.innerHeight - tip.offsetHeight - 8
+  tip.style.left = left + 'px'
+  tip.style.top = top + 'px'
+  _activeTooltip = tip
+}
+
+function dismissReadTooltip() {
+  if (_activeTooltip) { _activeTooltip.remove(); _activeTooltip = null }
+}
+
+function initReadTooltipHandlers() {
+  document.addEventListener('click', (e) => {
+    const pill = e.target.closest('.msg-read-pill[data-read-all-pubkeys]')
+    if (pill) {
+      e.stopPropagation()
+      const pubkeys = pill.dataset.readAllPubkeys.split(',').filter(Boolean)
+      showReadTooltip(pubkeys, pill)
+      return
+    }
+    const copyPk = e.target.closest('.msg-read-tooltip-pubkey[data-copy-pubkey]')
+    if (copyPk) {
+      navigator.clipboard.writeText(copyPk.dataset.copyPubkey).then(() => {
+        copyPk.textContent = 'Copied!'
+        setTimeout(() => { copyPk.textContent = copyPk.dataset.copyPubkey }, 1000)
+      }).catch(() => {})
+      return
+    }
+    dismissReadTooltip()
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') dismissReadTooltip()
+  })
+}
+
 initGlobalModalHandlers()
+initReadTooltipHandlers()

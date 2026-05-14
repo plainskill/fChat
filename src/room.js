@@ -17,7 +17,7 @@ const DEFAULT_CONFIG = {
   standard_expiry_ms: 86400000,
   quick_expiry_ms: 3600000,
   max_msg_length: 10240,
-  proposal_cooldown: 300000,
+  proposal_cooldown: 0,
   max_proposals: 3,
   invite_only: false,
   ban_list: [],
@@ -104,6 +104,23 @@ export async function createSystemMessage(roomCode, event, data = {}) {
   registerMessageId(roomCode, id)
   await saveMessage(roomCode, msg)
   return msg
+}
+
+export async function createReadReceipt(roomCode, lastReadId) {
+  const identity = getIdentity()
+  if (!identity || !lastReadId || lastReadId === '0') return null
+  const ts = Date.now()
+  const receipt = {
+    type: 'read_receipt',
+    reader: identity.pubkey,
+    username: identity.username,
+    lastReadId,
+    ts,
+    sig: ''
+  }
+  const data = JSON.stringify({ type: receipt.type, reader: receipt.reader, lastReadId: receipt.lastReadId, ts: receipt.ts })
+  receipt.sig = await cryptoSign(data)
+  return receipt
 }
 
 async function signMessage(msg) {

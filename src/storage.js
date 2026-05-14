@@ -1,5 +1,5 @@
 const DB_NAME_PREFIX = 'fchat_'
-const DB_VERSION = 2
+const DB_VERSION = 3
 const IDENTITY_DB = 'fchat_identity_store'
 const IDENTITY_STORE = 'keystore'
 
@@ -29,6 +29,12 @@ function openDB(roomCode) {
       if (oldVersion < 2) {
         if (!db.objectStoreNames.contains('resolved_proposals')) {
           db.createObjectStore('resolved_proposals', { keyPath: 'id' })
+        }
+      }
+
+      if (oldVersion < 3) {
+        if (!db.objectStoreNames.contains('read_receipts')) {
+          db.createObjectStore('read_receipts', { keyPath: 'reader' })
         }
       }
     }
@@ -176,6 +182,64 @@ export function hasVoted(roomCode, proposalId, voter) {
   return records.includes(proposalId + ':' + voter)
 }
 
+export async function saveReadReceipt(roomCode, receipt) {
+  const db = await openDB(roomCode)
+  if (!db.objectStoreNames.contains('read_receipts')) {
+    const version = DB_VERSION + 1
+    db.close()
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME_PREFIX + roomCode.toLowerCase(), version)
+      req.onupgradeneeded = (e) => {
+        const db2 = e.target.result
+        if (!db2.objectStoreNames.contains('read_receipts')) {
+          db2.createObjectStore('read_receipts', { keyPath: 'reader' })
+        }
+      }
+      req.onsuccess = () => {
+        const db2 = req.result
+        const tx = db2.transaction('read_receipts', 'readwrite')
+        const store = tx.objectStore('read_receipts')
+        store.put(receipt)
+        tx.oncomplete = () => { db2.close(); resolve() }
+        tx.onerror = () => { db2.close(); reject(tx.error) }
+      }
+      req.onerror = () => reject(req.error)
+    })
+  }
+  return new Promise((resolve, reject) => {
+    const [store] = tx(db, ['read_receipts'], 'readwrite')
+    const req = store.put(receipt)
+    req.onsuccess = () => resolve()
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function getReadReceipts(roomCode) {
+  const db = await openDB(roomCode)
+  if (!db.objectStoreNames.contains('read_receipts')) {
+    return []
+  }
+  return new Promise((resolve, reject) => {
+    const [store] = tx(db, ['read_receipts'], 'readonly')
+    const req = store.getAll()
+    req.onsuccess = () => resolve(req.result || [])
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function getOwnReadReceipt(roomCode, readerPubkey) {
+  const db = await openDB(roomCode)
+  if (!db.objectStoreNames.contains('read_receipts')) {
+    return null
+  }
+  return new Promise((resolve, reject) => {
+    const [store] = tx(db, ['read_receipts'], 'readonly')
+    const req = store.get(readerPubkey)
+    req.onsuccess = () => resolve(req.result || null)
+    req.onerror = () => reject(req.error)
+  })
+}
+
 export async function getIdentityEncryptionKey() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(IDENTITY_DB, 1)
@@ -278,5 +342,27 @@ export async function saveResolvedProposalId(roomCode, proposalId) {
     store.put({ id: proposalId, resolvedAt: Date.now() })
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+  })
+}
+
+export async function getAllProposals(roomCode) {
+  const db = await openDB(roomCode)
+  return new Promise((resolve, reject) => {
+    if (!db.objectStoreNames.contains('proposals')) { resolve([]); return }
+    const store = db.transaction('proposals', 'readonly').objectStore('proposals')
+    const req = store.getAll()
+    req.onsuccess = () => resolve(req.result || [])
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function getResolvedProposals(roomCode) {
+  const db = await openDB(roomCode)
+  return new Promise((resolve, reject) => {
+    if (!db.objectStoreNames.contains('resolved_proposals')) { resolve([]); return }
+    const store = db.transaction('resolved_proposals', 'readonly').objectStore('resolved_proposals')
+    const req = store.getAll()
+    req.onsuccess = () => resolve(req.result || [])
+    req.onerror = () => reject(req.error)
   })
 }
