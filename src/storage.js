@@ -91,6 +91,33 @@ export async function getMessageCount(roomCode) {
   })
 }
 
+export async function pruneMessages(roomCode, keepCount = 5000) {
+  const db = await openDB(roomCode)
+  return new Promise((resolve, reject) => {
+    const store = db.transaction('messages', 'readonly').objectStore('messages')
+    const countReq = store.count()
+    countReq.onsuccess = () => {
+      const total = countReq.result
+      if (total <= keepCount) { resolve(0); return }
+      const idx = store.index('timestamp')
+      const allReq = idx.getAll()
+      allReq.onsuccess = () => {
+        const all = allReq.result
+        const toDelete = all.slice(0, total - keepCount)
+        const rwStore = db.transaction('messages', 'readwrite').objectStore('messages')
+        let deleted = 0
+        for (const msg of toDelete) {
+          const delReq = rwStore.delete(msg.id)
+          delReq.onsuccess = () => deleted++
+        }
+        db.transaction('messages', 'readwrite').oncomplete = () => resolve(deleted)
+      }
+      allReq.onerror = () => reject(allReq.error)
+    }
+    countReq.onerror = () => reject(countReq.error)
+  })
+}
+
 export async function saveConfig(roomCode, config) {
   const db = await openDB(roomCode)
   return new Promise((resolve, reject) => {
@@ -121,6 +148,26 @@ export async function saveProposal(roomCode, proposal) {
     const [store] = tx(db, ['proposals'], 'readwrite')
     const req = store.put(proposal)
     req.onsuccess = () => resolve()
+    req.onerror = () => reject(req.error)
+  })
+}
+
+export async function redactProposalPreview(roomCode, proposalId) {
+  const db = await openDB(roomCode)
+  return new Promise((resolve, reject) => {
+    const store = db.transaction('proposals', 'readwrite').objectStore('proposals')
+    const req = store.get(proposalId)
+    req.onsuccess = () => {
+      const proposal = req.result
+      if (proposal && proposal.payload && proposal.payload.preview) {
+        proposal.payload.preview = '[redacted]'
+        const putReq = store.put(proposal)
+        putReq.onsuccess = () => resolve()
+        putReq.onerror = () => reject(putReq.error)
+      } else {
+        resolve()
+      }
+    }
     req.onerror = () => reject(req.error)
   })
 }

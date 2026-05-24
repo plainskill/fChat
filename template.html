@@ -206,6 +206,10 @@ h1,h2,h3,h4,h5,h6{font-family:var(--font);font-weight:700}
 .msg-text pre{background:var(--surface-2);padding:10px var(--sp-3);border-radius:var(--radius);overflow-x:auto;margin:6px 0;border:1px solid var(--border);box-shadow:var(--shadow-inset);transition:border-color var(--transition-smooth)}
 .msg-text pre:hover{border-color:var(--border-light)}
 .msg-text pre code{background:none;padding:0;border:none;box-shadow:none}
+.code-copy-btn{position:absolute;top:6px;right:6px;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-secondary);font-size:.65rem;font-family:var(--font);font-weight:600;padding:2px 8px;cursor:pointer;opacity:0;transition:opacity var(--transition),background var(--transition),color var(--transition);z-index:2}
+.msg-text pre:hover .code-copy-btn{opacity:1}
+.code-copy-btn:hover{background:var(--accent-subtle);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.code-copy-btn:active{transform:scale(.95)}
 .msg-text blockquote{border-left:2px solid var(--accent);padding-left:10px;color:var(--text-secondary);margin:6px 0;position:relative}
 .msg-text blockquote::before{content:'';position:absolute;left:0;top:0;bottom:0;width:2px;background:linear-gradient(180deg,var(--accent),transparent);border-radius:1px}
 .msg-text a{color:var(--accent);transition:color var(--transition)}
@@ -216,6 +220,16 @@ h1,h2,h3,h4,h5,h6{font-family:var(--font);font-weight:700}
 .msg-system::before,.msg-system::after{content:'';width:24px;height:0;border-top:1px solid transparent;border-image:var(--gradient-line) 1;flex-shrink:0;transition:width var(--transition-smooth)}
 .msg-system:hover::before,.msg-system:hover::after{width:36px}
 .msg-deleted{color:var(--text-muted);font-style:italic;font-size:.75rem;padding:4px 0;text-align:center;animation:fadeIn .3s ease}
+.bubble-mode .msg-group{margin-bottom:var(--sp-2)}
+.bubble-mode .message{padding:var(--sp-1) var(--sp-3);background:var(--surface-2);border-radius:var(--radius-lg);margin:1px 0 1px 36px;max-width:85%}
+.bubble-mode .message:hover{background:var(--surface-2);border-radius:var(--radius-lg)}
+.bubble-mode .msg-group-header~.message{margin-top:2px}
+.bubble-mode .msg-group-header~.message:first-of-type{border-radius:var(--radius-lg) var(--radius-lg) var(--radius) var(--radius-lg)}
+.bubble-mode .msg-group-header~.message:last-of-type{border-radius:var(--radius-lg) var(--radius) var(--radius-lg) var(--radius-lg)}
+.bubble-mode .msg-group-header~.message:only-of-type{border-radius:var(--radius-lg)}
+.bubble-mode .msg-group-header~.message:first-of-type:last-of-type{border-radius:var(--radius-lg)}
+.bubble-mode .msg-delete-btn{right:-4px;top:-4px;transform:none;opacity:0;pointer-events:none;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--radius-full);width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:.55rem;padding:0}
+.bubble-mode .message:hover .msg-delete-btn{opacity:1;pointer-events:auto}
 .date-divider{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-3) 0 var(--sp-1);color:var(--text-muted);font-size:.65rem;font-weight:600;letter-spacing:.04em;animation:revealIn .4s cubic-bezier(.16,1,.3,1) both}
 .date-divider::before,.date-divider::after{content:'';flex:1;height:1px;background:var(--gradient-line)}
 
@@ -280,7 +294,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
 .btn-ghost{background:transparent;border-color:var(--border);color:var(--text-secondary);box-shadow:none}
 .btn-ghost:hover{background:var(--surface-2);color:var(--text);box-shadow:none}
 .btn-ghost.active{background:var(--accent-subtle);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,transparent);animation:scaleIn .2s cubic-bezier(.34,1.56,.64,1)}
-[data-theme="dark"] .theme-toggle-group .btn-ghost.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+[data-theme="dark"] .theme-toggle-group .btn-ghost.active{background:var(--surface-3);color:var(--text);border-color:var(--border-light)}
 [data-theme="light"] .theme-toggle-group .btn-ghost.active{background:var(--bg);color:var(--text);border-color:var(--border)}
 .btn-icon{width:28px;height:28px;padding:0;border-radius:var(--radius);transition:background var(--transition-smooth),border-color var(--transition-smooth),box-shadow var(--transition-smooth),transform var(--transition-spring),color var(--transition)}
 .btn-icon:hover{transform:translateY(-1px) scale(1.08)}
@@ -620,6 +634,13 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
           <div class="form-group">
             <label>Accent Color</label>
             <div class="accent-picker" id="accent-picker"></div>
+          </div>
+          <div class="form-group">
+            <label>Message Style</label>
+            <div class="theme-toggle-group" id="bubble-toggle-group">
+              <button id="btn-bubble-flat" class="btn btn-ghost btn-sm active">Flat</button>
+              <button id="btn-bubble-bubbles" class="btn btn-ghost btn-sm">Bubbles</button>
+            </div>
           </div>
         </div>
         <div class="settings-section" style="--i:3">

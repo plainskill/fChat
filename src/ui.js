@@ -489,6 +489,24 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
     requestAnimationFrame(() => { area.scrollTop = area.scrollHeight })
   }
 
+  area.querySelectorAll('.msg-text pre:not(.has-copy-btn)').forEach(pre => {
+    pre.classList.add('has-copy-btn')
+    const btn = document.createElement('button')
+    btn.className = 'code-copy-btn'
+    btn.textContent = 'Copy'
+    btn.title = 'Copy code'
+    btn.addEventListener('click', () => {
+      const code = pre.querySelector('code')
+      const text = code ? code.textContent : pre.textContent
+      navigator.clipboard.writeText(text).then(() => {
+        btn.textContent = 'Copied!'
+        setTimeout(() => { btn.textContent = 'Copy' }, 1500)
+      }).catch(() => {})
+    })
+    pre.style.position = 'relative'
+    pre.appendChild(btn)
+  })
+
   if (readerLastIndex.size > 0) {
     const msgReaders = new Map()
     for (const [reader, lastIdx] of readerLastIndex) {
@@ -517,14 +535,23 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
 export function renderMembers(members, identity, status = {}) {
   const mutedList = status.mutedList || []
   const proposalBanList = status.proposalBanList || []
+  const now = Date.now()
   const list = $('#members-list')
   list.innerHTML = members.map((m, i) => {
     const isSelf = m.pubkey === identity?.pubkey
     const username = isSelf ? identity.username : (m.username || null)
     const shortKey = m.pubkey.slice(2, 6)
     const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
-    const isMuted = mutedList.includes(m.pubkey)
-    const isProposalBanned = proposalBanList.some(b => b.pubkey === m.pubkey)
+    const isMuted = mutedList.some(b => {
+      const pk = typeof b === 'object' ? b.pubkey : b
+      if (pk !== m.pubkey) return false
+      if (typeof b === 'object' && b.expires != null) return b.expires > now
+      return true
+    })
+    const isProposalBanned = proposalBanList.some(b => {
+      if (b.pubkey !== m.pubkey) return false
+      return b.expires === null || b.expires > now
+    })
     const badges = []
     if (isMuted) badges.push('<span class="member-badge badge-muted">muted</span>')
     if (isProposalBanned) badges.push('<span class="member-badge badge-propban">no proposals</span>')

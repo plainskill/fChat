@@ -71,8 +71,12 @@ function formatProposalSummary(category, action, payload) {
   switch (action) {
     case 'change_name': return `Change room name to "${payload.name || '?'}"`
     case 'join': return `Allow ${memberName} to join the room`
-    case 'kick': return `Kick ${memberName}`
-    case 'mute': return `Mute ${memberName}`
+    case 'kick': return payload.duration_minutes === 0
+      ? `Kick ${memberName} permanently`
+      : `Kick ${memberName} for ${payload.duration_minutes}m`
+    case 'mute': return payload.duration_minutes === 0
+      ? `Mute ${memberName} indefinitely`
+      : `Mute ${memberName} for ${payload.duration_minutes}m`
     case 'unmute': return `Unmute ${memberName}`
     case 'ban_proposals': return payload.duration_minutes === 0
       ? `Revoke proposal rights from ${memberName} indefinitely`
@@ -81,7 +85,7 @@ function formatProposalSummary(category, action, payload) {
     case 'toggle_encryption': return `${payload.enable ? 'Enable' : 'Disable'} E2EE`
     case 'delete_message': {
       const delName = payload.username || `@${(payload.author||'').slice(2,6)}…`
-      const preview = payload.preview ? `: "${payload.preview}"` : ''
+      const preview = payload.preview && payload.preview !== '[redacted]' ? `: "${payload.preview}"` : ''
       return `Delete ${delName}'s message${preview}`
     }
     case 'change_threshold': return `Change vote threshold to ${payload.threshold}`

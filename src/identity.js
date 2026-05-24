@@ -17,6 +17,7 @@ const STUN_SERVERS_KEY = 'fchat_stun_servers'
 const STUN_OVERRIDE_KEY = 'fchat_stun_override'
 const TURN_SERVERS_KEY = 'fchat_turn_servers'
 const TURN_OVERRIDE_KEY = 'fchat_turn_override'
+const BUBBLE_MODE_KEY = 'fchat_bubble_mode'
 
 const DEFAULT_ACCENT = '#9d8ec7'
 
@@ -485,4 +486,12 @@ export function getTurnOverride() {
 
 export function setTurnOverride(enabled) {
   localStorage.setItem(TURN_OVERRIDE_KEY, enabled ? 'true' : 'false')
+}
+
+export function getBubbleMode() {
+  return localStorage.getItem(BUBBLE_MODE_KEY) === 'true'
+}
+
+export function setBubbleMode(enabled) {
+  localStorage.setItem(BUBBLE_MODE_KEY, enabled ? 'true' : 'false')
 }

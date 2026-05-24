@@ -1,13 +1,13 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
 import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride } from './identity.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode } from './identity.js'
 import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay } from './network.js'
 import * as peerGuard from './peerGuard.js'
 import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
-import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt } from './storage.js'
+import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 
 let currentRoomCode = null
@@ -37,7 +37,26 @@ let p2pConnected = false
 let configConsensusResponses = new Map()
 let configConsensusTimer = null
 let configRetryTimer = null
+let memberExpiryTimer = null
 const MAX_SYNC_MESSAGES = 500
+
+function isBanned(banList, pubkey) {
+  return banList.some(b => {
+    const pk = typeof b === 'object' ? b.pubkey : b
+    if (pk !== pubkey) return false
+    if (typeof b === 'object' && b.expires !== null && b.expires !== undefined) return b.expires > Date.now()
+    return true
+  })
+}
+
+function isMuted(mutedList, pubkey) {
+  return mutedList.some(b => {
+    const pk = typeof b === 'object' ? b.pubkey : b
+    if (pk !== pubkey) return false
+    if (typeof b === 'object' && b.expires !== null && b.expires !== undefined) return b.expires > Date.now()
+    return true
+  })
+}
 
 let exportScope = 'light'
 let pendingImportData = null
@@ -83,6 +102,14 @@ async function boot() {
   
   const accent = getAccentColor()
   applyAccentColor(accent)
+
+  if (getBubbleMode()) {
+    document.getElementById('message-area')?.classList.add('bubble-mode')
+    const flatBtn = document.getElementById('btn-bubble-flat')
+    const bubBtn = document.getElementById('btn-bubble-bubbles')
+    if (flatBtn) flatBtn.classList.remove('active')
+    if (bubBtn) bubBtn.classList.add('active')
+  }
 
   const identity = await loadIdentity()
   if (identity) {
@@ -274,6 +301,8 @@ async function enterRoom(code) {
   let config = await loadConfig(currentRoomCode)
   config = config || getDefaultConfig()
   currentRoomConfig = config
+
+  pruneMessages(currentRoomCode).catch(() => {})
   // Sync config name to room list
   if (config.name) syncRoomNameToRoomList(currentRoomCode, config.name)
 
@@ -437,7 +466,10 @@ function getApprovedMemberCount() {
   const banList = currentRoomConfig?.ban_list || []
   const approved = new Set(allowList)
   if (creator) approved.add(creator)
-  for (const pk of banList) approved.delete(pk)
+  for (const b of banList) {
+    const pk = typeof b === 'object' ? b.pubkey : b
+    if (isBanned(banList, pk)) approved.delete(pk)
+  }
   return Math.max(1, approved.size)
 }
 
@@ -463,13 +495,52 @@ async function verifySignature(pubkeyHex, signatureB64, data) {
   }
 }
 
+function refreshMembersPanel() {
+  const panel = $('#members-panel')
+  if (!panel || !panel.classList.contains('open') || !currentRoomCode) return
+  const allowList = currentRoomConfig?.allow_list || []
+  const creator = currentRoomConfig?.creator
+  const members = allowList.map(pubkey => ({
+    pubkey,
+    username: knownPeers.get(pubkey)?.username || (creator === pubkey ? 'Creator' : null)
+  }))
+  if (creator && !allowList.includes(creator)) {
+    members.unshift({ pubkey: creator, username: 'Creator' })
+  }
+  renderMembers(members, getIdentity(), {
+    mutedList: currentRoomConfig?.muted_list || [],
+    proposalBanList: currentRoomConfig?.proposal_ban_list || []
+  })
+}
+
+function scheduleMemberExpiryCheck() {
+  clearTimeout(memberExpiryTimer)
+  if (!currentRoomConfig) return
+  const now = Date.now()
+  let earliest = Infinity
+  for (const list of [currentRoomConfig.muted_list || [], currentRoomConfig.ban_list || [], currentRoomConfig.proposal_ban_list || []]) {
+    for (const entry of list) {
+      if (typeof entry === 'object' && entry.expires != null && entry.expires > now) {
+        earliest = Math.min(earliest, entry.expires)
+      }
+    }
+  }
+  if (earliest !== Infinity) {
+    memberExpiryTimer = setTimeout(() => {
+      refreshMembersPanel()
+      scheduleMemberExpiryCheck()
+    }, earliest - now + 1000)
+  }
+}
+
 async function isValidIncomingMessage(msg, skipPrevCheck) {
   if (msg.type === 'chat') {
     if (!msg.sig || !msg.author) return false
     const banList = currentRoomConfig?.ban_list || []
     const mutedList = currentRoomConfig?.muted_list || []
-    if (banList.includes(msg.author) || mutedList.includes(msg.author)) return false
+    if (isBanned(banList, msg.author) || isMuted(mutedList, msg.author)) return false
     if (msg.content?.text && msg.content.text.length > (currentRoomConfig?.max_msg_length || 10240)) return false
+    if (msg.ts && !peerGuard.validateTimestamp(msg.ts)) return false
     if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
     const expectedId = await sha256(msg.prev + msg.author + msg.ts + (msg.content?.text || ''))
     if (msg.id !== expectedId) return false
@@ -608,7 +679,7 @@ async function handlePeerMessage(data, peerId) {
 
     const banList = currentRoomConfig.ban_list || []
     const mutedList = currentRoomConfig.muted_list || []
-    if (banList.includes(data.pubkey)) {
+    if (isBanned(banList, data.pubkey)) {
       sendToPeer(peerId, {
         type: 'join_rejected',
         reason: 'banned',
@@ -618,7 +689,7 @@ async function handlePeerMessage(data, peerId) {
       })
       return
     }
-    if (mutedList.includes(data.pubkey)) {
+    if (isMuted(mutedList, data.pubkey)) {
       sendToPeer(peerId, {
         type: 'join_rejected',
         reason: 'muted',
@@ -956,7 +1027,7 @@ async function handlePeerMessage(data, peerId) {
     if (seenMessageIds.has(data.id)) return
     const banList = currentRoomConfig?.ban_list || []
     const mutedList = currentRoomConfig?.muted_list || []
-    if (data.author && (banList.includes(data.author) || mutedList.includes(data.author))) return
+    if (data.author && (isBanned(banList, data.author) || isMuted(mutedList, data.author))) return
     if (!data.sig || !data.author) return
     const allowList = currentRoomConfig?.allow_list || []
     if (!allowList.includes(data.author) && data.author !== currentRoomConfig?.creator) return
@@ -1035,9 +1106,9 @@ async function handlePeerMessage(data, peerId) {
       const creator = currentRoomConfig?.creator
       if (!allowList.includes(data.voter) && data.voter !== creator) return
       const banList = currentRoomConfig?.ban_list || []
-      if (banList.includes(data.voter)) return
+      if (isBanned(banList, data.voter)) return
       const mutedList = currentRoomConfig?.muted_list || []
-      if (mutedList.includes(data.voter)) return
+      if (isMuted(mutedList, data.voter)) return
       if (!peerGuard.checkVoteRateLimit(data.voter)) return
       if (hasVoted(currentRoomCode, data.proposalId, data.voter)) {
         const existingLocalVote = proposal.votes?.find(v => v.voter === data.voter)
@@ -1165,7 +1236,12 @@ async function handlePeerMessage(data, peerId) {
       }
       case 'kick': {
         const kickBanList = [...(currentRoomConfig?.ban_list || [])]
-        if (!kickBanList.includes(payload.pubkey)) kickBanList.push(payload.pubkey)
+        const existingKick = kickBanList.findIndex(b => typeof b === 'object' ? b.pubkey === payload.pubkey : b === payload.pubkey)
+        const kickEntry = payload.duration_minutes === 0
+          ? payload.pubkey
+          : { pubkey: payload.pubkey, expires: Date.now() + payload.duration_minutes * 60000 }
+        if (existingKick >= 0) kickBanList[existingKick] = kickEntry
+        else kickBanList.push(kickEntry)
         const kickAllowList = [...(currentRoomConfig?.allow_list || [])].filter(pk => pk !== payload.pubkey)
         configChanges.ban_list = kickBanList
         configChanges.allow_list = kickAllowList
@@ -1181,10 +1257,13 @@ async function handlePeerMessage(data, peerId) {
       }
       case 'mute': {
         const mutedList = [...(currentRoomConfig?.muted_list || [])]
-        if (!mutedList.includes(payload.pubkey)) {
-          mutedList.push(payload.pubkey)
-          configChanges.muted_list = mutedList
-        }
+        const existingMute = mutedList.findIndex(b => typeof b === 'object' ? b.pubkey === payload.pubkey : b === payload.pubkey)
+        const muteEntry = payload.duration_minutes === 0
+          ? payload.pubkey
+          : { pubkey: payload.pubkey, expires: Date.now() + payload.duration_minutes * 60000 }
+        if (existingMute >= 0) mutedList[existingMute] = muteEntry
+        else mutedList.push(muteEntry)
+        configChanges.muted_list = mutedList
         break
       }
       case 'unmute': {
@@ -1219,6 +1298,10 @@ async function handlePeerMessage(data, peerId) {
           await db.saveMessage(currentRoomCode, tombstone)
           await refreshMessageList()
         }
+        if (proposal.payload.preview) proposal.payload.preview = '[redacted]'
+        redactProposalPreview(currentRoomCode, proposal.id).catch(() => {})
+        const memProposal = pendingProposals.find(p => p.id === proposal.id)
+        if (memProposal?.payload?.preview) memProposal.payload.preview = '[redacted]'
         break
       }
       default:
@@ -1384,7 +1467,7 @@ async function sendMessage() {
   }
   const identity = getIdentity()
   const mutedList = currentRoomConfig?.muted_list || []
-  if (identity && mutedList.includes(identity.pubkey)) {
+  if (identity && isMuted(mutedList, identity.pubkey)) {
     toast('You are muted in this room', 'error')
     return
   }
@@ -1772,21 +1855,11 @@ async function wireEvents() {
     const panel = $('#members-panel')
     panel.classList.toggle('open')
     if (panel.classList.contains('open')) {
-      // Show all approved members from allow_list, not just currently connected peers
-      const allowList = currentRoomConfig?.allow_list || []
-      const creator = currentRoomConfig?.creator
-      const members = allowList.map(pubkey => ({
-        pubkey,
-        username: knownPeers.get(pubkey)?.username || (creator === pubkey ? 'Creator' : null)
-      }))
-      // Also include creator if not in allow_list
-      if (creator && !allowList.includes(creator)) {
-        members.unshift({ pubkey: creator, username: 'Creator' })
-      }
-      renderMembers(members, getIdentity(), {
-        mutedList: currentRoomConfig?.muted_list || [],
-        proposalBanList: currentRoomConfig?.proposal_ban_list || []
-      })
+      refreshMembersPanel()
+      scheduleMemberExpiryCheck()
+    } else {
+      clearTimeout(memberExpiryTimer)
+      memberExpiryTimer = null
     }
   })
 
@@ -1851,6 +1924,8 @@ async function wireEvents() {
 
   $('#btn-close-members')?.addEventListener('click', () => {
     $('#members-panel').classList.remove('open')
+    clearTimeout(memberExpiryTimer)
+    memberExpiryTimer = null
   })
 
   const msgInput = $('#input-message')
@@ -2307,6 +2382,19 @@ on('[data-remove-p2p]', 'click', (e, el) => {
       renderAccentPicker(color)
     }
   })
+
+  $('#btn-bubble-flat')?.addEventListener('click', () => {
+    setBubbleMode(false)
+    document.getElementById('message-area')?.classList.remove('bubble-mode')
+    $('#btn-bubble-flat')?.classList.add('active')
+    $('#btn-bubble-bubbles')?.classList.remove('active')
+  })
+  $('#btn-bubble-bubbles')?.addEventListener('click', () => {
+    setBubbleMode(true)
+    document.getElementById('message-area')?.classList.add('bubble-mode')
+    $('#btn-bubble-bubbles')?.classList.add('active')
+    $('#btn-bubble-flat')?.classList.remove('active')
+  })
   
 
 
@@ -2548,8 +2636,10 @@ function renderPayloadFields() {
       container.innerHTML = '<input type="text" id="proposal-name" class="input" placeholder="New room name" maxlength="64" aria-label="New room name">'
       break
     case 'kick':
-    case 'join':
     case 'mute':
+      container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem" aria-label="Member public key"><div class="form-group" style="margin-top:8px"><label for="proposal-duration">Duration in minutes (0 = indefinite)</label><input type="number" id="proposal-duration" class="input" placeholder="0" min="0" step="1" value="0" aria-label="Duration in minutes"></div>'
+      break
+    case 'join':
     case 'unmute':
     case 'unban_proposals':
       container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem" aria-label="Member public key">'
@@ -2576,8 +2666,15 @@ function getProposalPayload(action) {
       return { name }
     }
     case 'kick':
+    case 'mute': {
+      const pubkey = $('#proposal-pubkey')?.value?.trim()
+      if (!pubkey) return null
+      const duration = parseInt($('#proposal-duration')?.value, 10)
+      if (isNaN(duration) || duration < 0) return null
+      const known = knownPeers.get(pubkey)
+      return { pubkey, username: known?.username || '', duration_minutes: duration }
+    }
     case 'join':
-    case 'mute':
     case 'unmute':
     case 'unban_proposals': {
       const pubkey = $('#proposal-pubkey')?.value?.trim()
@@ -2701,9 +2798,14 @@ async function applyProposal(proposal) {
       currentRoomConfig = await updateConfig(currentRoomCode, { encrypted: payload.enable })
       refreshRoomStatus()
       break
-    case 'kick':
+    case 'kick': {
       const kickBanList = currentRoomConfig.ban_list || []
-      if (!kickBanList.includes(payload.pubkey)) kickBanList.push(payload.pubkey)
+      const existingKick = kickBanList.findIndex(b => typeof b === 'object' ? b.pubkey === payload.pubkey : b === payload.pubkey)
+      const kickEntry = payload.duration_minutes === 0
+        ? payload.pubkey
+        : { pubkey: payload.pubkey, expires: Date.now() + payload.duration_minutes * 60000 }
+      if (existingKick >= 0) kickBanList[existingKick] = kickEntry
+      else kickBanList.push(kickEntry)
       const kickAllowList = (currentRoomConfig.allow_list || []).filter(pk => pk !== payload.pubkey)
       currentRoomConfig = await updateConfig(currentRoomCode, { ban_list: kickBanList, allow_list: kickAllowList })
       const kickPeerId = [...peerPubkeys.entries()].find(([_, pk]) => pk === payload.pubkey)?.[0]
@@ -2712,6 +2814,7 @@ async function applyProposal(proposal) {
         peerPubkeys.delete(kickPeerId)
       }
       break
+    }
     case 'join': {
       const allowList = currentRoomConfig.allow_list || []
       if (!allowList.includes(payload.pubkey)) {
@@ -2722,10 +2825,13 @@ async function applyProposal(proposal) {
     }
     case 'mute': {
       const mutedList = currentRoomConfig.muted_list || []
-      if (!mutedList.includes(payload.pubkey)) {
-        mutedList.push(payload.pubkey)
-        currentRoomConfig = await updateConfig(currentRoomCode, { muted_list: mutedList })
-      }
+      const existingMute = mutedList.findIndex(b => typeof b === 'object' ? b.pubkey === payload.pubkey : b === payload.pubkey)
+      const muteEntry = payload.duration_minutes === 0
+        ? payload.pubkey
+        : { pubkey: payload.pubkey, expires: Date.now() + payload.duration_minutes * 60000 }
+      if (existingMute >= 0) mutedList[existingMute] = muteEntry
+      else mutedList.push(muteEntry)
+      currentRoomConfig = await updateConfig(currentRoomCode, { muted_list: mutedList })
       break
     }
     case 'unmute': {
@@ -2761,6 +2867,10 @@ async function applyProposal(proposal) {
         await db.saveMessage(currentRoomCode, tombstone)
         await refreshMessageList()
       }
+      if (proposal.payload.preview) proposal.payload.preview = '[redacted]'
+      redactProposalPreview(currentRoomCode, proposal.id).catch(() => {})
+      const memProposal = pendingProposals.find(p => p.id === proposal.id)
+      if (memProposal?.payload?.preview) memProposal.payload.preview = '[redacted]'
       break
     }
   }
