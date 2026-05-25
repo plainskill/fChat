@@ -1,6 +1,14 @@
 import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, escapeHtml } from './utils.js'
 import { setAccentColor, getCustomAccents, addCustomAccent } from './identity.js'
 
+function detectImageMime(b64) {
+  if (b64.startsWith('iVBOR')) return 'image/png'
+  if (b64.startsWith('/9j/')) return 'image/jpeg'
+  if (b64.startsWith('R0lGOD')) return 'image/gif'
+  if (b64.startsWith('UklGR')) return 'image/webp'
+  return 'image/png'
+}
+
 const AVATAR_COLORS = [
   '#9d8ec7','#7a9ec7','#7ab8c7','#c77a8a','#c7a667','#8fb87a',
   '#c78aaa','#7ab8a8','#8a8ec7','#c77a7a','#7ab88a','#c79060'
@@ -309,7 +317,13 @@ export function renderRoomStatus(status) {
   const parts = []
   if (status.memberCount !== undefined) parts.push(`<span class="status-item status-item-link" id="status-member-count" style="text-decoration:underline;cursor:pointer">${status.memberCount} member${status.memberCount !== 1 ? 's' : ''}</span>`)
   if (status.voteThreshold !== undefined) parts.push(`<span class="status-item"><span class="emoji">\uD83D\uDDF3</span> ${Math.round(status.voteThreshold * 100)}%</span>`)
-  parts.push(`<span class="status-item"><span class="lock-icon">${status.encrypted ? '\uD83D\uDD12' : '\uD83D\uDD13'}</span> E2EE${status.encrypted ? '' : ' off'}</span>`)
+  if (status.encrypted) {
+    const lockIcon = status.e2eeReady ? '\uD83D\uDD12' : '\uD83D\uDD12\u26A0'
+    const label = status.e2eeReady ? 'E2EE' : 'E2EE (no key)'
+    parts.push(`<span class="status-item"><span class="lock-icon">${lockIcon}</span> ${label}</span>`)
+  } else {
+    parts.push(`<span class="status-item"><span class="lock-icon">\uD83D\uDD13</span> E2EE off</span>`)
+  }
   if (status.relayConnected) parts.push(`<span class="status-item">\u26A1 relay</span>`)
   if (status.configVerified === true) parts.push(`<span class="status-item" style="color:var(--success)">\u2713 config verified</span>`)
   else if (status.configVerified === false && status.memberCount > 1) parts.push(`<span class="status-item" style="color:var(--warning)">\u26A0 config unverified</span>`)
@@ -332,6 +346,7 @@ export function initRoomStatusClickHandlers() {
 export function renderMessages(messages, identity, readReceipts, knownPeers) {
   const area = $('#message-area')
   _knownPeers = knownPeers
+  _readReceipts = readReceipts
 
   const idToIndex = new Map()
   messages.forEach((m, i) => { if (m.id) idToIndex.set(m.id, i) })
@@ -341,7 +356,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
     for (const [reader, data] of readReceipts) {
       if (reader === identity?.pubkey) continue
       const idx = idToIndex.get(data.lastReadId)
-      if (idx !== undefined) readerLastIndex.set(reader, idx)
+      if (idx !== undefined) readerLastIndex.set(reader, { idx, username: data.username || null })
     }
   }
 
@@ -430,9 +445,10 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
       const username = isSelf ? identity.username : (msg.username || null)
       const shortKey = msg.author.slice(2, 6)
       const authorName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
-        const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
+      const inBubbleMode = area.classList.contains('bubble-mode')
+      const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
 
-      if (gap) {
+      if (gap && !(inBubbleMode && isSelf)) {
         currentGroup = document.createElement('div')
         currentGroup.className = 'msg-group'
 
@@ -447,20 +463,43 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
         `
         currentGroup.appendChild(header)
         fragment.appendChild(currentGroup)
+      } else if (gap) {
+        currentGroup = document.createElement('div')
+        currentGroup.className = 'msg-group'
+        fragment.appendChild(currentGroup)
       }
 
       const div = document.createElement('div')
       div.className = 'message'
       div.dataset.id = msg.id
+      if (isSelf) div.dataset.self = ''
 
       const text = document.createElement('div')
       text.className = 'msg-text'
       if (msg._html) {
         text.innerHTML = msg._html
       } else {
-        text.textContent = msg.content?.text || ''
+        const raw = msg._plaintext || msg.content?.text || ''
+        const imgBlockRe = /```[ ]?fchat-base64-img\n([\s\S]*?)```/g
+        if (imgBlockRe.test(raw)) {
+          let html = escapeHtml(raw).replace(/```[ ]?fchat-base64-img\n([\s\S]*?)```/g, (_, b64) => {
+            const data = b64.replace(/\s/g, '')
+            const mime = detectImageMime(data)
+            return `<img src="data:${mime};base64,${data}" class="fchat-img fchat-img-processed">`
+          })
+          text.innerHTML = html
+        } else {
+          text.textContent = raw
+        }
       }
       div.appendChild(text)
+
+      if (inBubbleMode && isSelf) {
+        const timeEl = document.createElement('span')
+        timeEl.className = 'msg-bubble-time'
+        timeEl.textContent = formatTime(msg.ts)
+        text.appendChild(timeEl)
+      }
 
       const delBtn = document.createElement('button')
       delBtn.className = 'msg-delete-btn'
@@ -490,6 +529,19 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
   }
 
   area.querySelectorAll('.msg-text pre:not(.has-copy-btn)').forEach(pre => {
+    const code = pre.querySelector('code')
+    const langClass = code?.className || ''
+    if (langClass.includes('fchat-base64-img') || pre.textContent.trimStart().startsWith('fchat-base64-img')) {
+      const b64 = (code ? code.textContent : pre.textContent).replace(/^fchat-base64-img\n?/, '').trim()
+      if (b64) {
+        const mime = detectImageMime(b64)
+        const img = document.createElement('img')
+        img.src = `data:${mime};base64,${b64}`
+        img.className = 'fchat-img fchat-img-processed'
+        pre.replaceWith(img)
+      }
+      return
+    }
     pre.classList.add('has-copy-btn')
     const btn = document.createElement('button')
     btn.className = 'code-copy-btn'
@@ -507,27 +559,57 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
     pre.appendChild(btn)
   })
 
+  area.querySelectorAll('.msg-text img:not(.fchat-img-processed)').forEach(img => {
+    if (img.src && img.src.startsWith('data:image/')) {
+      img.classList.add('fchat-img')
+    }
+    img.classList.add('fchat-img-processed')
+    img.addEventListener('click', () => {
+      const lb = document.createElement('div')
+      lb.className = 'img-lightbox'
+      const lbImg = document.createElement('img')
+      lbImg.src = img.src
+      lbImg.alt = img.alt || ''
+      lb.appendChild(lbImg)
+      const hint = document.createElement('div')
+      hint.className = 'img-lightbox-hint'
+      hint.textContent = 'Click anywhere or press Esc to close'
+      lb.appendChild(hint)
+      const close = () => {
+        lb.classList.add('closing')
+        document.removeEventListener('keydown', onKey)
+        setTimeout(() => lb.remove(), 150)
+      }
+      const onKey = (e) => { if (e.key === 'Escape') close() }
+      document.addEventListener('keydown', onKey)
+      lb.addEventListener('click', close)
+      document.body.appendChild(lb)
+    })
+  })
+
   if (readerLastIndex.size > 0) {
     const msgReaders = new Map()
-    for (const [reader, lastIdx] of readerLastIndex) {
-      const msg = messages[lastIdx]
+    for (const [reader, { idx, username: receiptUsername }] of readerLastIndex) {
+      const msg = messages[idx]
       if (!msg || msg.type !== 'chat') continue
       if (msg.author === reader) continue
-      if (!msgReaders.has(lastIdx)) msgReaders.set(lastIdx, [])
-      msgReaders.get(lastIdx).push({ pubkey: reader, username: _knownPeers?.get(reader)?.username || null })
+      if (!msgReaders.has(idx)) msgReaders.set(idx, [])
+      msgReaders.get(idx).push({ pubkey: reader, username: _knownPeers?.get(reader)?.username || receiptUsername || null })
     }
     for (const [lastIdx, readers] of msgReaders) {
       const msg = messages[lastIdx]
       const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
       if (!existingEl) continue
+      const isSelf = msg.author === identity?.pubkey
       const first = readers[0]
       const extra = readers.length - 1
       const firstName = first.username || pubKeyShort(first.pubkey)
       const rail = document.createElement('div')
       rail.className = 'msg-read-rail'
+      if (isSelf) rail.dataset.self = ''
       const allPubkeys = readers.map(r => r.pubkey).join(',')
       rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${first.pubkey}" data-read-all-pubkeys="${escapeHtml(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
-      existingEl.appendChild(rail)
+      existingEl.insertBefore(rail, existingEl.firstChild)
     }
   }
 }
@@ -732,6 +814,7 @@ export function closeMobileSidebar() {
 }
 
 let _knownPeers = null
+let _readReceipts = null
 let _activeTooltip = null
 
 function showReadTooltip(pubkeys, anchorEl) {
@@ -741,7 +824,7 @@ function showReadTooltip(pubkeys, anchorEl) {
   tip.className = 'msg-read-tooltip'
   tip.innerHTML = pubkeys.map(pk => {
     const known = _knownPeers?.get(pk)
-    const username = known?.username || null
+    const username = known?.username || _readReceipts?.get(pk)?.username || null
     const shortKey = pk.slice(2, 6)
     const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
     return `<div class="msg-read-tooltip-row"><span class="msg-read-tooltip-name" style="color:${avatarColor(pk)}">${escapeHtml(displayName)}</span><span class="msg-read-tooltip-pubkey" data-copy-pubkey="${pk}">${pk}</span></div>`

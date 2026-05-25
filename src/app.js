@@ -1,14 +1,15 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
 import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode } from './identity.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey } from './identity.js'
 import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
-import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay } from './network.js'
+import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, relayWs } from './network.js'
 import * as peerGuard from './peerGuard.js'
 import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
 import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
+import { getRoomKey, initRoomKey, rotateRoomKey, importRoomKey, removeRoomKey, clearRoomKeyCache, getOrInitKEMKeyPair, getKEMPublicKeySync, storePeerKEMPublicKey, getPeerKEMPublicKey, clearPeerKEMData, deletePeerKEMPublicKey, getAllPeerKEMPublicKeys, encapsulateRoomKey, decapsulateRoomKey, serializeKeyBundle, deserializeKeyBundle, serializeKEMPublicKey, deserializeKEMPublicKey, decryptMessage, clearAllE2EEData } from './e2ee.js'
 
 let currentRoomCode = null
 let currentRoomConfig = null
@@ -33,6 +34,7 @@ let lastSentReadId = null
 let readReceiptTimer = null
 let voteProcessingLock = Promise.resolve()
 let configVerified = false
+let pendingKeyRotationBundles = null
 let p2pConnected = false
 let configConsensusResponses = new Map()
 let configConsensusTimer = null
@@ -84,12 +86,343 @@ async function initMarkdown() {
 }
 
 function renderMarkdown(text) {
+  try {
+    text = text.replace(/```[ ]?fchat-base64-img\n([\s\S]*?)```/g, (_, b64) => {
+      const data = b64.replace(/\s/g, '')
+      const mime = detectImageMime(data)
+      return `![image](data:${mime};base64,${data})`
+    })
+  } catch {}
   if (!markdownReady || !markedFn || !DOMPurifyFn) return text
   try {
     const html = markedFn.parse(text)
     return DOMPurifyFn.sanitize(html)
   } catch {
     return text
+  }
+}
+
+function detectImageMime(b64) {
+  if (b64.startsWith('iVBOR')) return 'image/png'
+  if (b64.startsWith('/9j/')) return 'image/jpeg'
+  if (b64.startsWith('R0lGOD')) return 'image/gif'
+  if (b64.startsWith('UklGR')) return 'image/webp'
+  return 'image/png'
+}
+
+function resizeImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => {
+        const MAX = 800
+        let w = img.width, h = img.height
+        if (w > MAX || h > MAX) {
+          const ratio = Math.min(MAX / w, MAX / h)
+          w = Math.round(w * ratio)
+          h = Math.round(h * ratio)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(img, 0, 0, w, h)
+        canvas.toBlob(blob => {
+          if (!blob) return reject(new Error('Canvas export failed'))
+          resolve(blob)
+        }, 'image/jpeg', 0.7)
+      }
+      img.onerror = () => reject(new Error('Failed to load image'))
+      img.src = reader.result
+    }
+    reader.onerror = () => reject(new Error('Failed to read file'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function resizeImageAggressive(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => {
+        const MAX = 400
+        let w = img.width, h = img.height
+        if (w > MAX || h > MAX) {
+          const ratio = Math.min(MAX / w, MAX / h)
+          w = Math.round(w * ratio)
+          h = Math.round(h * ratio)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(img, 0, 0, w, h)
+        canvas.toBlob(blob => {
+          if (!blob) return reject(new Error('Canvas export failed'))
+          resolve(blob)
+        }, 'image/jpeg', 0.4)
+      }
+      img.onerror = () => reject(new Error('Failed to load image'))
+      img.src = reader.result
+    }
+    reader.onerror = () => reject(new Error('Failed to read file'))
+    reader.readAsDataURL(file)
+  })
+}
+
+function getRelayUploadUrl() {
+  if (!relayWs || relayWs.readyState !== WebSocket.OPEN) return null
+  try {
+    const url = new URL(relayWs.url)
+    return url.origin + '/upload'
+  } catch {
+    return null
+  }
+}
+
+async function handleImageFile(file) {
+  const encrypted = currentRoomConfig?.encrypted
+  const imgbbKey = getImgbbKey()
+  const relayUrl = getRelayUploadUrl()
+
+  let choice = 'external'
+  if (encrypted && (relayUrl || imgbbKey)) {
+    choice = await new Promise(resolve => {
+      $('#upload-choice-title').textContent = 'Upload Image'
+      $('#upload-choice-msg').textContent = 'This room uses end-to-end encryption. External image hosts will see your image URL (though not your chat text).'
+      showModal('upload-choice')
+      $('#btn-upload-external').onclick = () => { hideModal('upload-choice'); resolve('external') }
+      $('#btn-upload-inline').onclick = () => { hideModal('upload-choice'); resolve('inline') }
+    })
+  }
+
+  if (choice === 'inline') {
+    const blob = await resizeImageAggressive(file)
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(new Error('Failed to read file'))
+      reader.readAsDataURL(blob)
+    })
+    const b64 = dataUrl.replace(/^data:image\/[^;]+;base64,/, '')
+    const maxLen = currentRoomConfig?.max_msg_length || (1 << 20)
+    if (b64.length + 200 > maxLen) {
+      toast('Image too large even after compression (' + Math.round(b64.length / 1024) + 'KB).', 'error')
+      return
+    }
+    insertImageBlock(b64)
+    return
+  }
+
+  const uploads = []
+  if (relayUrl) uploads.push(async () => {
+    const blob = await resizeImage(file)
+    const f = new FormData(); f.append('file', blob, file.name || 'image.jpg')
+    const resp = await fetch(relayUrl, { method: 'POST', body: f })
+    if (!resp.ok) throw new Error('relay')
+    const url = (await resp.text()).trim()
+    if (!url || !url.startsWith('https://')) throw new Error('bad url')
+    return url
+  })
+  if (imgbbKey) uploads.push(async () => {
+    const f = new FormData(); f.append('image', file, file.name)
+    const resp = await fetch('https://api.imgbb.com/1/upload?key=' + imgbbKey, { method: 'POST', body: f })
+    if (!resp.ok) throw new Error('imgbb')
+    const json = await resp.json()
+    if (!json.data?.url) throw new Error('no url')
+    return json.data.url
+  })
+  uploads.push(async () => {
+    const blob = await resizeImage(file)
+    const f = new FormData(); f.append('file', blob, file.name || 'image.jpg')
+    const resp = await fetch('https://corsproxy.io/?url=' + encodeURIComponent('https://dlvr.sh/api/upload'), { method: 'POST', body: f })
+    if (!resp.ok) throw new Error('dlvr')
+    const json = await resp.json()
+    if (!json.url || !json.url.startsWith('https://')) throw new Error('no url')
+    return json.url
+  })
+  uploads.push(async () => {
+    const blob = await resizeImage(file)
+    const f = new FormData(); f.append('file', blob, file.name || 'image.jpg')
+    const resp = await fetch('https://corsproxy.io/?url=' + encodeURIComponent('https://0x0.st'), { method: 'POST', body: f })
+    if (!resp.ok) throw new Error('0x0')
+    return (await resp.text()).trim()
+  })
+
+  for (const upload of uploads) {
+    try {
+      const url = await upload()
+      insertImageMarkdown(url)
+      return
+    } catch {}
+  }
+
+  let blob
+  try { blob = await resizeImage(file) } catch (err) {
+    toast('Image failed: ' + err.message, 'error')
+    return
+  }
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = () => reject(new Error('Failed to read file'))
+    reader.readAsDataURL(blob)
+  })
+  const b64 = dataUrl.replace(/^data:image\/[^;]+;base64,/, '')
+  const maxLen = currentRoomConfig?.max_msg_length || (1 << 20)
+  if (b64.length + 200 > maxLen) {
+    toast('Image too large (' + Math.round(b64.length / 1024) + 'KB). ' + (!imgbbKey ? 'Set an imgbb API key in Settings for direct uploads.' : ''), 'error')
+    return
+  }
+  insertImageBlock(b64)
+}
+
+async function handleFileUpload(file) {
+  if (file.type.startsWith('image/')) return handleImageFile(file)
+  const relayUrl = getRelayUploadUrl()
+
+  const uploads = []
+  if (relayUrl) uploads.push(async () => {
+    const f = new FormData(); f.append('file', file, file.name)
+    const resp = await fetch(relayUrl, { method: 'POST', body: f })
+    if (!resp.ok) throw new Error('relay ' + resp.status)
+    const url = (await resp.text()).trim()
+    if (!url || !url.startsWith('https://')) throw new Error('bad url')
+    return url
+  })
+  uploads.push(async () => {
+    const f = new FormData(); f.append('file', file, file.name)
+    const resp = await fetch('https://corsproxy.io/?url=' + encodeURIComponent('https://dlvr.sh/api/upload'), { method: 'POST', body: f })
+    if (!resp.ok) throw new Error('dlvr')
+    const json = await resp.json()
+    if (!json.url || !json.url.startsWith('https://')) throw new Error('no url')
+    return json.url
+  })
+  uploads.push(async () => {
+    const f = new FormData(); f.append('file', file, file.name)
+    const resp = await fetch('https://corsproxy.io/?url=' + encodeURIComponent('https://0x0.st'), { method: 'POST', body: f })
+    if (!resp.ok) throw new Error('0x0')
+    return (await resp.text()).trim()
+  })
+
+  for (const upload of uploads) {
+    try {
+      const url = await upload()
+      insertTextAtCursor('\n[' + file.name + '](' + url + ')\n')
+      toast('File uploaded', 'success')
+      return
+    } catch {}
+  }
+  toast('Upload failed. All hosts unreachable. Connect a relay for more reliable file uploads.', 'error')
+}
+
+function insertImageMarkdown(url) {
+  insertTextAtCursor('\n![image](' + url + ')\n')
+}
+
+function insertImageBlock(b64) {
+  insertTextAtCursor('\n``` fchat-base64-img\n' + b64 + '\n```\n')
+}
+
+function insertTextAtCursor(text) {
+  const input = document.getElementById('input-message')
+  if (!input) return
+  const pos = input.selectionStart
+  const before = input.value.slice(0, pos)
+  const after = input.value.slice(pos)
+  input.value = before + text + after
+  input.selectionStart = input.selectionEnd = pos + text.length
+  input.dispatchEvent(new Event('input'))
+  input.focus()
+}
+
+async function enrichMessagesWithPlaintext(msgs) {
+  if (!currentRoomCode) return msgs
+  const config = currentRoomConfig
+  if (!config?.encrypted) return msgs
+  const roomKey = await getRoomKey(currentRoomCode)
+  if (!roomKey) return msgs.map(m => ({
+    ...m,
+    _plaintext: m.content?.encrypted ? '[Encrypted — key not available]' : (m.content?.text || ''),
+    _html: m.type === 'chat' ? (m.content?.encrypted ? '[Encrypted — key not available]' : renderMarkdown(m.content?.text || '')) : undefined
+  }))
+  const enriched = []
+  for (const m of msgs) {
+    if (m.type === 'chat' && m.content?.encrypted) {
+      let plaintext
+      try {
+        const ct = atob(m.content.ciphertext)
+        const ctBytes = new Uint8Array(ct.length)
+        for (let i = 0; i < ct.length; i++) ctBytes[i] = ct.charCodeAt(i)
+        const iv = atob(m.content.iv)
+        const ivBytes = new Uint8Array(iv.length)
+        for (let i = 0; i < iv.length; i++) ivBytes[i] = iv.charCodeAt(i)
+        plaintext = await decryptMessage(roomKey.key, ctBytes, ivBytes, currentRoomCode)
+      } catch {
+        plaintext = '[Encrypted — decryption failed]'
+      }
+      enriched.push({ ...m, _plaintext: plaintext, _html: renderMarkdown(plaintext) })
+    } else {
+      enriched.push({
+        ...m,
+        _plaintext: m.content?.text || '',
+        _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
+      })
+    }
+  }
+  return enriched
+}
+
+async function buildKeyRotationBundles(roomKeyResult) {
+  const bundles = []
+  if (!roomKeyResult) return bundles
+  const allowList = currentRoomConfig?.allow_list || []
+  const creator = currentRoomConfig?.creator
+  const allKEMKeys = getAllPeerKEMPublicKeys()
+  const targetedPubkeys = new Set()
+  for (const [peerId, kemPubKey] of allKEMKeys.entries()) {
+    const peerPubkey = peerPubkeys.get(peerId)
+    if (!peerPubkey) continue
+    if (!allowList.includes(peerPubkey) && peerPubkey !== creator) continue
+    if (targetedPubkeys.has(peerPubkey)) continue
+    targetedPubkeys.add(peerPubkey)
+    try {
+      const bundle = await encapsulateRoomKey(roomKeyResult.rawKey, kemPubKey, currentRoomCode)
+      bundles.push({ targetPubkey: peerPubkey, peerId, bundle: serializeKeyBundle(bundle), keyVersion: roomKeyResult.version })
+    } catch {}
+  }
+  const identity = getIdentity()
+  if (identity?.pubkey && !targetedPubkeys.has(identity.pubkey)) {
+    try {
+      const kemKeyPair = await getOrInitKEMKeyPair(currentRoomCode)
+      const selfBundle = await encapsulateRoomKey(roomKeyResult.rawKey, kemKeyPair.publicKey, currentRoomCode)
+      bundles.push({ targetPubkey: identity.pubkey, peerId: 'self', bundle: serializeKeyBundle(selfBundle), keyVersion: roomKeyResult.version })
+    } catch {}
+  }
+  return bundles
+}
+
+async function broadcastKeyRotation(bundles) {
+  const identity = getIdentity()
+  if (!identity) return
+  for (const { peerId, bundle, targetPubkey, keyVersion } of bundles) {
+    if (targetPubkey === identity.pubkey || peerId === 'self') continue
+    const bundleHash = await sha256(JSON.stringify(bundle))
+    const kv = keyVersion || currentRoomConfig?.config_version || 0
+    const signData = JSON.stringify({ type: 'key_rotation', roomCode: currentRoomCode, keyVersion: kv, bundleHash })
+    try {
+      const sig = await identitySign(signData)
+      sendToPeer(peerId, {
+        type: 'key_rotation',
+        roomCode: currentRoomCode,
+        roomKeyBundle: bundle,
+        keyVersion: kv,
+        from: identity.pubkey,
+        sig
+      })
+    } catch {}
   }
 }
 
@@ -185,15 +518,21 @@ function syncRoomNameToRoomList(code, name) {
   }
 }
 
-function refreshRoomStatus() {
+async function refreshRoomStatus(overrides) {
   if (!currentRoomCode) return
   const memberCount = getApprovedMemberCount()
+  let e2eeReady = false
+  if (currentRoomConfig?.encrypted) {
+    e2eeReady = !!(await getRoomKey(currentRoomCode))
+  }
   renderRoomStatus({
     memberCount,
     voteThreshold: currentRoomConfig?.vote_threshold || 0.51,
     encrypted: currentRoomConfig?.encrypted || false,
+    e2eeReady,
     relayConnected: false,
-    configVerified
+    configVerified,
+    ...overrides
   })
   const emptyEl = $('#room-empty')
   if (emptyEl) emptyEl.style.display = memberCount <= 1 ? '' : 'none'
@@ -203,10 +542,8 @@ async function refreshMessageList() {
   if (!currentRoomCode) return
   const msgs = await loadMessages(currentRoomCode)
   const identity = getIdentity()
-  renderMessages(msgs.map(m => ({
-    ...m,
-    _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
-  })), identity, readReceipts, knownPeers)
+  const enriched = await enrichMessagesWithPlaintext(msgs)
+  renderMessages(enriched, identity, readReceipts, knownPeers)
   scheduleReadObserver()
 }
 
@@ -303,8 +640,20 @@ async function enterRoom(code) {
   currentRoomConfig = config
 
   pruneMessages(currentRoomCode).catch(() => {})
-  // Sync config name to room list
   if (config.name) syncRoomNameToRoomList(currentRoomCode, config.name)
+
+  if (currentRoomConfig?.encrypted) {
+    try {
+      const existingKey = await getRoomKey(currentRoomCode)
+      if (!existingKey) {
+        await initRoomKey(currentRoomCode)
+        toast('E2EE room key initialized', 'success')
+      }
+      await getOrInitKEMKeyPair(currentRoomCode)
+    } catch (e) {
+      console.warn('E2EE init failed:', e)
+    }
+  }
 
   pendingProposals = await getActiveProposals(currentRoomCode)
   resolvedProposalIds = await getResolvedProposalIds(currentRoomCode)
@@ -325,21 +674,13 @@ async function enterRoom(code) {
   const roomName = currentRoomConfig.name || roomData?.name || formatRoomCode(currentRoomCode)
 
   renderRoomHeader({ code: currentRoomCode, name: roomName })
-  renderRoomStatus({
-    memberCount: getApprovedMemberCount(),
-    voteThreshold: currentRoomConfig?.vote_threshold || 0.51,
-    encrypted: currentRoomConfig.encrypted,
-    relayConnected: false,
-    configVerified
-  })
+  await refreshRoomStatus()
 
   const memberCount = getApprovedMemberCount()
   const emptyEl = $('#room-empty')
 
-  renderMessages(msgs.map(m => ({
-    ...m,
-    _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
-  })), identity, readReceipts, knownPeers)
+  const enriched = await enrichMessagesWithPlaintext(msgs)
+  renderMessages(enriched, identity, readReceipts, knownPeers)
 
   if (emptyEl) emptyEl.style.display = (msgs.length === 0 && memberCount <= 1) ? '' : 'none'
 
@@ -351,6 +692,7 @@ async function enterRoom(code) {
   knownPeers.clear()
   peerPubkeys.clear()
   pendingJoins.clear()
+  clearPeerKEMData()
   knownPeers.set(identity.pubkey, { pubkey: identity.pubkey, username: identity.username })
   for (const m of msgs) {
     if (m.author && m.author !== 'system' && m.username && !knownPeers.has(m.author)) {
@@ -361,7 +703,10 @@ async function enterRoom(code) {
   if (creator && !knownPeers.has(creator)) {
     knownPeers.set(creator, { pubkey: creator, username: 'Creator' })
   }
-  refreshMessageList()
+  refreshMessageList().then(() => {
+    const area = $('#message-area')
+    if (area) requestAnimationFrame(() => { area.scrollTop = area.scrollHeight })
+  })
   configVerified = getApprovedMemberCount() <= 1
   configConsensusResponses.clear()
   if (configConsensusTimer) { clearTimeout(configConsensusTimer); configConsensusTimer = null }
@@ -407,7 +752,7 @@ async function enterRoom(code) {
     try {
       await connectRelay(url, currentRoomCode, handleRelayMessage, getIdentity, identitySign, getRelayUsageKey(url))
       toast('Relay connected')
-      renderRoomStatus({ memberCount: getApprovedMemberCount(), voteThreshold: currentRoomConfig?.vote_threshold || 0.51, encrypted: currentRoomConfig.encrypted, relayConnected: true, configVerified })
+      await refreshRoomStatus({ relayConnected: true })
       requestRelaySync(currentRoomCode, 0)
     } catch (e) {
       toast('Relay connection failed: ' + (url), 'error')
@@ -441,14 +786,32 @@ async function admitPeer(peerId, pubkey, username) {
 
   const msgs = await loadMessages(currentRoomCode)
   const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
-  // Ensure config has room name from localStorage if currentRoomConfig doesn't have it
   const configToSend = currentRoomConfig || await loadConfig(currentRoomCode) || getDefaultConfig()
   const roomData = getRooms().find(r => r.code === currentRoomCode)
   const configWithName = {
     ...configToSend,
     name: configToSend.name || roomData?.name || formatRoomCode(currentRoomCode)
   }
-  sendToPeer(peerId, {
+
+  let roomKeyBundle = null
+  let roomKeyVersion = 0
+  if (currentRoomConfig?.encrypted) {
+    try {
+      const roomKey = await getRoomKey(currentRoomCode)
+      if (roomKey) {
+        roomKeyVersion = roomKey.version
+        const peerKEMPubKey = getPeerKEMPublicKey(peerId)
+        if (peerKEMPubKey) {
+          const bundle = await encapsulateRoomKey(roomKey.rawKey, peerKEMPubKey, currentRoomCode)
+          roomKeyBundle = serializeKeyBundle(bundle)
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to encapsulate room key for peer:', e)
+    }
+  }
+
+  const joinApproved = {
     type: 'join_approved',
     roomCode: currentRoomCode,
     messages: msgs.slice(-100),
@@ -456,8 +819,20 @@ async function admitPeer(peerId, pubkey, username) {
     proposals: activeProposals,
     readReceipts: Array.from(readReceipts.entries()).map(([reader, data]) => ({ reader, ...data })),
     pubkey: getIdentity()?.pubkey,
-    username: getIdentity()?.username
-  })
+    username: getIdentity()?.username,
+    roomKeyBundle,
+    roomKeyVersion
+  }
+
+  if (roomKeyBundle) {
+    const bundleHash = await sha256(JSON.stringify(roomKeyBundle))
+    const joinApprovedData = JSON.stringify({ type: 'join_approved', roomCode: currentRoomCode, bundleHash, roomKeyVersion, pubkey: joinApproved.pubkey })
+    try {
+      joinApproved.joinApprovedSig = await identitySign(joinApprovedData)
+    } catch {}
+  }
+
+  sendToPeer(peerId, joinApproved)
 }
 
 function getApprovedMemberCount() {
@@ -539,10 +914,17 @@ async function isValidIncomingMessage(msg, skipPrevCheck) {
     const banList = currentRoomConfig?.ban_list || []
     const mutedList = currentRoomConfig?.muted_list || []
     if (isBanned(banList, msg.author) || isMuted(mutedList, msg.author)) return false
-    if (msg.content?.text && msg.content.text.length > (currentRoomConfig?.max_msg_length || 10240)) return false
+    if (!msg.content) return false
+    if (currentRoomConfig?.encrypted && !msg.content.encrypted) return false
+    if (msg.content.encrypted) {
+      if (!msg.content.ciphertext || !msg.content.iv) return false
+    } else {
+      if (msg.content.text && msg.content.text.length > (1 << 20)) return false
+    }
     if (msg.ts && !peerGuard.validateTimestamp(msg.ts)) return false
     if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
-    const expectedId = await sha256(msg.prev + msg.author + msg.ts + (msg.content?.text || ''))
+    const idInput = msg.content.encrypted ? msg.content.ciphertext : (msg.content.text || '')
+    const expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
     if (msg.id !== expectedId) return false
     const msgData = JSON.stringify({ type: msg.type, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
     return verifySignature(msg.author, msg.sig, msgData)
@@ -584,13 +966,17 @@ async function handlePeerJoin(peerId) {
   const nonce = (await sha256('challenge' + peerId + Date.now() + Array.from(secureRandomBytes(16)).map(b => b.toString(16).padStart(2, '0')).join(''))).slice(0, 32)
   pendingJoins.set(peerId, { nonce, ts: Date.now() })
 
-  const challenge = {
-    type: 'challenge',
-    nonce,
-    roomCode: currentRoomCode,
-    pubkey: identity.pubkey,
-    username: identity.username
+  let kemPubKeyData = null
+  if (currentRoomConfig?.encrypted && currentRoomCode) {
+    try {
+      const kemKeyPair = await getOrInitKEMKeyPair(currentRoomCode)
+      kemPubKeyData = serializeKEMPublicKey(kemKeyPair.publicKey)
+    } catch {}
   }
+
+  const challengePayload = { type: 'challenge', nonce, roomCode: currentRoomCode, pubkey: identity.pubkey, kemPubKey: kemPubKeyData }
+  const challengeSig = await identitySign(JSON.stringify(challengePayload))
+  const challenge = { ...challengePayload, username: identity.username, sig: challengeSig }
   sendToPeer(peerId, challenge)
 
   setTimeout(() => {
@@ -608,6 +994,7 @@ async function handlePeerLeave(peerId) {
   }
   peerPubkeys.delete(peerId)
   pendingJoins.delete(peerId)
+  deletePeerKEMPublicKey(peerId)
   peerGuard.cleanupPeer(peerId, pubkey)
 
   const memberCount = getApprovedMemberCount()
@@ -644,20 +1031,41 @@ async function handlePeerMessage(data, peerId) {
   } catch { return }
 
   if (data.type === 'challenge') {
+    if (data.sig && data.pubkey) {
+      const challengePayload = { type: 'challenge', nonce: data.nonce, roomCode: data.roomCode, pubkey: data.pubkey, kemPubKey: data.kemPubKey }
+      const sigValid = await verifySignature(data.pubkey, data.sig, JSON.stringify(challengePayload))
+      if (!sigValid) return
+    }
     if (data.pubkey && !peerPubkeys.has(peerId)) {
       peerPubkeys.set(peerId, data.pubkey)
       knownPeers.set(data.pubkey, { pubkey: data.pubkey, username: data.username || null })
     }
+    if (data.kemPubKey) {
+      storePeerKEMPublicKey(peerId, deserializeKEMPublicKey(data.kemPubKey))
+    }
     const identity = getIdentity()
     if (!identity) return
-    const sig = await identitySign(data.nonce)
+
+    let kemPubKeyData = null
+    if (currentRoomConfig?.encrypted && currentRoomCode) {
+      try {
+        const kemKeyPair = await getOrInitKEMKeyPair(currentRoomCode)
+        kemPubKeyData = serializeKEMPublicKey(kemKeyPair.publicKey)
+      } catch {}
+    }
+
+    const sigInput = kemPubKeyData
+      ? JSON.stringify({ nonce: data.nonce, kemPubKey: kemPubKeyData })
+      : data.nonce
+    const sig = await identitySign(sigInput)
     sendToPeer(peerId, {
       type: 'join_request',
       nonce: data.nonce,
       pubkey: identity.pubkey,
       username: identity.username,
       sig,
-      roomCode: currentRoomCode
+      roomCode: currentRoomCode,
+      kemPubKey: kemPubKeyData
     })
     return
   }
@@ -674,7 +1082,10 @@ async function handlePeerMessage(data, peerId) {
     }
     pendingJoins.delete(peerId)
 
-    const valid = await verifySignature(data.pubkey, data.sig, data.nonce)
+    const sigInput = data.kemPubKey
+      ? JSON.stringify({ nonce: data.nonce, kemPubKey: data.kemPubKey })
+      : data.nonce
+    const valid = await verifySignature(data.pubkey, data.sig, sigInput)
     if (!valid) return
 
     const banList = currentRoomConfig.ban_list || []
@@ -702,6 +1113,9 @@ async function handlePeerMessage(data, peerId) {
 
     peerPubkeys.set(peerId, data.pubkey)
     knownPeers.set(data.pubkey, { pubkey: data.pubkey, username: data.username })
+    if (data.kemPubKey) {
+      storePeerKEMPublicKey(peerId, deserializeKEMPublicKey(data.kemPubKey))
+    }
 
     const allowList = currentRoomConfig.allow_list || []
     const isCreator = data.pubkey === currentRoomConfig.creator
@@ -777,6 +1191,7 @@ async function handlePeerMessage(data, peerId) {
         knownPeers.clear()
         peerPubkeys.clear()
         pendingJoins.clear()
+        clearPeerKEMData()
         pendingProposals = []
         seenMessageIds.clear()
         readReceipts.clear()
@@ -807,6 +1222,7 @@ async function handlePeerMessage(data, peerId) {
     knownPeers.clear()
     peerPubkeys.clear()
     pendingJoins.clear()
+    clearPeerKEMData()
     pendingProposals = []
     seenMessageIds.clear()
     readReceipts.clear()
@@ -836,6 +1252,33 @@ async function handlePeerMessage(data, peerId) {
       toast('You\'ve been approved! Welcome to the room.', 'success')
       requestConfigFromPeers()
       sendToPeer(peerId, { type: 'read_receipt_request', roomCode: currentRoomCode })
+    }
+
+    if (data.roomKeyBundle) {
+      if (!data.joinApprovedSig || !data.pubkey) {
+        console.warn('join_approved missing signature for room key bundle')
+        toast('E2EE key exchange failed: unsigned bundle', 'error')
+        return
+      }
+      const bundleHash = await sha256(JSON.stringify(data.roomKeyBundle))
+      const joinApprovedData = JSON.stringify({ type: 'join_approved', roomCode: data.roomCode, bundleHash, roomKeyVersion: data.roomKeyVersion, pubkey: data.pubkey })
+      const sigValid = await verifySignature(data.pubkey, data.joinApprovedSig, joinApprovedData)
+      if (!sigValid) {
+        console.warn('join_approved room key bundle signature invalid')
+        toast('E2EE key exchange failed: invalid signature', 'error')
+        return
+      }
+      try {
+        const bundle = deserializeKeyBundle(data.roomKeyBundle)
+        const kemKeyPair = await getOrInitKEMKeyPair(currentRoomCode)
+        const rawKey = await decapsulateRoomKey(bundle, kemKeyPair.secretKey, currentRoomCode)
+        const version = typeof data.roomKeyVersion === 'number' && data.roomKeyVersion > 0 ? data.roomKeyVersion : 1
+        await importRoomKey(currentRoomCode, rawKey, version)
+        refreshRoomStatus()
+      } catch (e) {
+        console.warn('Failed to decapsulate room key:', e)
+        toast('E2EE key exchange failed', 'error')
+      }
     }
     if (data.messages) {
       let newCount = 0
@@ -1031,10 +1474,13 @@ async function handlePeerMessage(data, peerId) {
     if (!data.sig || !data.author) return
     const allowList = currentRoomConfig?.allow_list || []
     if (!allowList.includes(data.author) && data.author !== currentRoomConfig?.creator) return
-    if (data.content?.text && data.content.text.length > (currentRoomConfig?.max_msg_length || 10240)) return
+    if (!data.content) return
+    if (currentRoomConfig?.encrypted && !data.content.encrypted) return
+    if (!data.content.encrypted && data.content.text && data.content.text.length > (1 << 20)) return
     if (data.ts && !peerGuard.validateTimestamp(data.ts)) return
     if (!peerGuard.checkChatRateLimit(data.author, currentRoomConfig)) return
-    const expectedId = await sha256(data.prev + data.author + data.ts + (data.content?.text || ''))
+    const idInput = data.content.encrypted ? data.content.ciphertext : (data.content.text || '')
+    const expectedId = await sha256(data.prev + data.author + data.ts + idInput)
     if (data.id !== expectedId) return
     const msgData = JSON.stringify({ type: data.type, id: data.id, prev: data.prev, author: data.author, ts: data.ts, content: data.content })
     const valid = await verifySignature(data.author, data.sig, msgData)
@@ -1188,11 +1634,18 @@ async function handlePeerMessage(data, peerId) {
     if (appliedConfigUpdates.has(proposal.id)) return
     if (proposal.expires && proposal.expires < Date.now()) return
 
+    if (!data.from || !data.sig) return
+    const configUpdateSigData = JSON.stringify({ type: data.type, roomCode: data.roomCode, proposalId: proposal.id, from: data.from })
+    if (!await verifySignature(data.from, data.sig, configUpdateSigData)) return
+
     const proposalAllowList = currentRoomConfig?.allow_list || []
     const proposalCreator = currentRoomConfig?.creator
-    if (!proposalAllowList.includes(proposal.author) && proposal.author !== proposalCreator) return
+    if (!proposalAllowList.includes(data.from) && data.from !== proposalCreator) return
+
+    if (data.from !== proposal.author) return
+
     const proposalPBanList = currentRoomConfig?.proposal_ban_list || []
-    const proposalPBan = proposalPBanList.find(b => b.pubkey === proposal.author && (b.expires === null || b.expires > Date.now()))
+    const proposalPBan = proposalPBanList.find(b => b.pubkey === data.from && (b.expires === null || b.expires > Date.now()))
     if (proposalPBan) return
     
     const validVotes = []
@@ -1232,6 +1685,15 @@ async function handlePeerMessage(data, peerId) {
         if (currentRoomConfig?.encrypted !== payload.enable) {
           configChanges.encrypted = payload.enable
         }
+        if (payload.enable) {
+          try {
+            await getOrInitKEMKeyPair(currentRoomCode)
+          } catch (e) {
+            console.warn('E2EE KEM init failed:', e)
+          }
+        } else {
+          await removeRoomKey(currentRoomCode)
+        }
         break
       }
       case 'kick': {
@@ -1245,6 +1707,10 @@ async function handlePeerMessage(data, peerId) {
         const kickAllowList = [...(currentRoomConfig?.allow_list || [])].filter(pk => pk !== payload.pubkey)
         configChanges.ban_list = kickBanList
         configChanges.allow_list = kickAllowList
+        try {
+          const newKey = await rotateRoomKey(currentRoomCode)
+          pendingKeyRotationBundles = await buildKeyRotationBundles(newKey)
+        } catch {}
         break
       }
       case 'join': {
@@ -1334,8 +1800,58 @@ async function handlePeerMessage(data, peerId) {
     }
     renderRoomHeader({ code: currentRoomCode, name: currentRoomConfig.name })
     syncRoomNameToRoomList(currentRoomCode, currentRoomConfig.name)
+
+    if (data.keyRotationBundles && Array.isArray(data.keyRotationBundles)) {
+      const identity = getIdentity()
+      const myPubkey = identity?.pubkey
+      for (const kb of data.keyRotationBundles) {
+        if (kb.targetPubkey !== myPubkey) continue
+        try {
+          const bundle = deserializeKeyBundle(kb.roomKeyBundle)
+          const kemKeyPair = await getOrInitKEMKeyPair(currentRoomCode)
+          const rawKey = await decapsulateRoomKey(bundle, kemKeyPair.secretKey, currentRoomCode)
+          const existingKey = await getRoomKey(currentRoomCode)
+          if (existingKey && typeof kb.keyVersion === 'number' && kb.keyVersion <= existingKey.version) continue
+          const version = typeof kb.keyVersion === 'number' && kb.keyVersion > 0 ? kb.keyVersion : (existingKey ? existingKey.version + 1 : 1)
+          await importRoomKey(currentRoomCode, rawKey, version)
+          refreshRoomStatus()
+        } catch (e) {
+          console.warn('Failed to import room key from config_update:', e)
+        }
+        break
+      }
+    }
+
     refreshRoomStatus()
     renderSidebar(getIdentity(), getRooms())
+  }
+
+  if (data.type === 'key_rotation' && data.roomKeyBundle) {
+    if (!isApproved) return
+    const senderPubkey = peerPubkeys.get(peerId)
+    if (!isAuthorizedSender(senderPubkey)) return
+    if (!data.sig || !data.from) return
+    if (typeof data.keyVersion !== 'number') return
+    const bundleHash = await sha256(JSON.stringify(data.roomKeyBundle))
+    const signData = JSON.stringify({ type: data.type, roomCode: data.roomCode, keyVersion: data.keyVersion, bundleHash })
+    const valid = await verifySignature(data.from, data.sig, signData)
+    if (!valid) return
+    try {
+      const existingKey = await getRoomKey(currentRoomCode)
+      if (existingKey && data.keyVersion <= existingKey.version) return
+      const bundle = deserializeKeyBundle(data.roomKeyBundle)
+      const kemKeyPair = await getOrInitKEMKeyPair(currentRoomCode)
+      const rawKey = await decapsulateRoomKey(bundle, kemKeyPair.secretKey, currentRoomCode)
+      const version = typeof data.keyVersion === 'number' && data.keyVersion > 0 ? data.keyVersion : (existingKey ? existingKey.version + 1 : 1)
+      await importRoomKey(currentRoomCode, rawKey, version)
+      toast('E2EE key rotated', 'success')
+      refreshRoomStatus()
+      await refreshMessageList()
+    } catch (e) {
+      console.warn('Key rotation failed:', e)
+      toast('E2EE key rotation failed', 'error')
+    }
+    return
   }
 }
 
@@ -1487,6 +2003,16 @@ async function sendMessage() {
   }
 }
 
+function scrollToMessage(msgId) {
+  const area = $('#message-area')
+  if (!area || !msgId) return
+  const el = area.querySelector(`[data-id="${msgId}"]`)
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  el.classList.add('msg-highlight')
+  setTimeout(() => el.classList.remove('msg-highlight'), 2000)
+}
+
 function renderActiveProposals() {
   const container = $('#active-proposals')
   if (!container) return
@@ -1503,7 +2029,6 @@ function renderActiveProposals() {
     const noCount = (proposal.votes || []).filter(v => !v.approve).length
     const totalMembers = getApprovedMemberCount()
     const remaining = Math.max(0, Math.round((proposal.expires - Date.now()) / 60000))
-    const summary = proposal.join_request ? proposal.summary : resolveUsernames(proposal.summary, proposal.payload)
     const identity = getIdentity()
     const myVote = (proposal.votes || []).find(v => v.voter === identity?.pubkey)
 
@@ -1512,9 +2037,15 @@ function renderActiveProposals() {
       : ''
 
     const proposalAuthor = usernameHTML(proposal.author, proposal.username, knownPeers)
-    const proposalText = proposal.join_request
-      ? `Request: ${usernameHTML(proposal.payload.pubkey, proposal.payload.username, knownPeers)} is requesting to join this room`
-      : `${proposalAuthor} proposed: ${summary}`
+    let proposalText
+    if (proposal.join_request) {
+      proposalText = `Request: ${usernameHTML(proposal.payload.pubkey, proposal.payload.username, knownPeers)} is requesting to join this room`
+    } else if (proposal.action === 'delete_message') {
+      const delTarget = usernameHTML(proposal.payload.author, proposal.payload.username, knownPeers)
+      proposalText = `${proposalAuthor} proposed: Delete ${delTarget}'s <a href="#" class="scroll-to-msg" data-msg-id="${escapeHtml(proposal.payload.message_id || '')}">message</a>`
+    } else {
+      proposalText = `${proposalAuthor} proposed: ${resolveUsernames(proposal.summary, proposal.payload)}`
+    }
 
     banner.innerHTML = `
       <span class="proposal-text">${proposalText}</span>
@@ -1556,7 +2087,6 @@ function renderProposalsPanel() {
     const noCount = (proposal.votes || []).filter(v => !v.approve).length
     const totalMembers = getApprovedMemberCount()
     const remaining = Math.max(0, Math.round((proposal.expires - Date.now()) / 60000))
-    const summary = proposal.join_request ? proposal.summary : resolveUsernames(proposal.summary, proposal.payload)
     const identity = getIdentity()
     const myVote = (proposal.votes || []).find(v => v.voter === identity?.pubkey)
 
@@ -1565,9 +2095,15 @@ function renderProposalsPanel() {
       : ''
 
     const proposalAuthor = usernameHTML(proposal.author, proposal.username, knownPeers)
-    const proposalText = proposal.join_request
-      ? `Request: ${usernameHTML(proposal.payload.pubkey, proposal.payload.username, knownPeers)} is requesting to join this room`
-      : `${proposalAuthor} proposed: ${summary}`
+    let proposalText
+    if (proposal.join_request) {
+      proposalText = `Request: ${usernameHTML(proposal.payload.pubkey, proposal.payload.username, knownPeers)} is requesting to join this room`
+    } else if (proposal.action === 'delete_message') {
+      const delTarget = usernameHTML(proposal.payload.author, proposal.payload.username, knownPeers)
+      proposalText = `${proposalAuthor} proposed: Delete ${delTarget}'s <a href="#" class="scroll-to-msg" data-msg-id="${escapeHtml(proposal.payload.message_id || '')}">message</a>`
+    } else {
+      proposalText = `${proposalAuthor} proposed: ${resolveUsernames(proposal.summary, proposal.payload)}`
+    }
 
     banner.innerHTML = `
       <span class="proposal-text">${proposalText}</span>
@@ -1746,15 +2282,16 @@ async function wireEvents() {
             await leaveRoom()
             currentRoomCode = null
             currentRoomConfig = null
-            knownPeers.clear()
-            peerPubkeys.clear()
-            pendingJoins.clear()
-            pendingProposals = []
-            seenMessageIds.clear()
-            readReceipts.clear()
-            lastSentReadId = null
-            isApproved = true
-            const overlay = document.getElementById('approval-overlay')
+    knownPeers.clear()
+    peerPubkeys.clear()
+    pendingJoins.clear()
+    clearPeerKEMData()
+    pendingProposals = []
+    seenMessageIds.clear()
+    readReceipts.clear()
+    lastSentReadId = null
+    isApproved = true
+    const overlay = document.getElementById('approval-overlay')
             if (overlay) overlay.style.display = 'none'
             showHome()
           }
@@ -1766,6 +2303,7 @@ async function wireEvents() {
       }
       const roomEl = e.target.closest('.sidebar-room')
       if (roomEl && roomEl.dataset.roomCode) {
+        showView('room')
         enterRoom(roomEl.dataset.roomCode)
         closeMobileSidebar()
       }
@@ -1793,6 +2331,7 @@ async function wireEvents() {
     knownPeers.clear()
     peerPubkeys.clear()
     pendingJoins.clear()
+    clearPeerKEMData()
     pendingProposals = []
     seenMessageIds.clear()
     readReceipts.clear()
@@ -1822,6 +2361,7 @@ async function wireEvents() {
     knownPeers.clear()
     peerPubkeys.clear()
     pendingJoins.clear()
+    clearPeerKEMData()
     pendingProposals = []
     seenMessageIds.clear()
     readReceipts.clear()
@@ -1939,6 +2479,49 @@ async function wireEvents() {
 
   $('#btn-send')?.addEventListener('click', sendMessage)
 
+  const imgInput = $('#input-image')
+  $('#btn-img')?.addEventListener('click', () => imgInput?.click())
+  imgInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    await handleFileUpload(file)
+    e.target.value = ''
+  })
+
+  msgInput?.addEventListener('paste', async (e) => {
+    const items = e.clipboardData?.items
+    if (!items) return
+    for (const item of items) {
+      if (item.type.startsWith('image/')) {
+        e.preventDefault()
+        const file = item.getAsFile()
+        if (!file) continue
+        await handleImageFile(file)
+        return
+      }
+    }
+  })
+
+  const inputArea = document.querySelector('.message-input-area')
+  if (inputArea) {
+    inputArea.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types?.includes('Files')) {
+        e.preventDefault()
+        inputArea.classList.add('drag-over')
+      }
+    })
+    inputArea.addEventListener('dragleave', (e) => {
+      if (!inputArea.contains(e.relatedTarget)) inputArea.classList.remove('drag-over')
+    })
+    inputArea.addEventListener('drop', async (e) => {
+      inputArea.classList.remove('drag-over')
+      const file = e.dataTransfer?.files?.[0]
+      if (!file) return
+      e.preventDefault()
+      await handleFileUpload(file)
+    })
+  }
+
   $('#btn-propose')?.addEventListener('click', () => {
     if (!currentRoomCode || !isApproved) return
     renderProposalFields()
@@ -1991,12 +2574,17 @@ async function wireEvents() {
     const yesBtn = e.target.closest('[data-vote-yes]')
     const noBtn = e.target.closest('[data-vote-no]')
     const banBtn = e.target.closest('[data-ban-pubkey]')
+    const scrollBtn = e.target.closest('.scroll-to-msg')
     if (yesBtn) handleVote(yesBtn.dataset.voteYes, true)
     if (noBtn) handleVote(noBtn.dataset.voteNo, false)
     if (banBtn) {
       const pubkey = banBtn.dataset.banPubkey
       const username = banBtn.dataset.banUsername || ''
       showBanModal(pubkey, username)
+    }
+    if (scrollBtn) {
+      e.preventDefault()
+      scrollToMessage(scrollBtn.dataset.msgId)
     }
   })
 
@@ -2056,6 +2644,14 @@ async function wireEvents() {
     relays.splice(idx, 1)
     await setRelays(rc, relays)
     renderRelays(relays)
+  })
+
+  const imgbbInput = $('#input-imgbb-key')
+  if (imgbbInput) imgbbInput.value = getImgbbKey()
+  $('#btn-save-imgbb')?.addEventListener('click', () => {
+    const key = imgbbInput?.value?.trim() || ''
+    setImgbbKey(key)
+    toast(key ? 'imgbb API key saved' : 'imgbb API key removed', 'success')
   })
 
   // P2P Signaling settings
@@ -2402,7 +2998,8 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     const ok = await confirm('Clear All Data?', 'This will permanently delete your identity and all messages. This cannot be undone.')
     if (ok) {
       await leaveRoom()
-      clearAllData()
+      await clearAllData()
+      await clearAllE2EEData()
       location.reload()
     }
   })
@@ -2647,9 +3244,12 @@ function renderPayloadFields() {
     case 'ban_proposals':
       container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem" aria-label="Member public key"><div class="form-group" style="margin-top:8px"><label for="proposal-duration">Duration in minutes (0 = indefinite)</label><input type="number" id="proposal-duration" class="input" placeholder="0" min="0" step="1" value="0" aria-label="Ban duration in minutes"></div>'
       break
-    case 'toggle_encryption':
-      container.innerHTML = '<p class="hint">This will toggle end-to-end encryption for the room.</p>'
+    case 'toggle_encryption': {
+      const currentState = currentRoomConfig?.encrypted ? 'enabled' : 'disabled'
+      const newState = currentRoomConfig?.encrypted ? 'disable' : 'enable'
+      container.innerHTML = `<p class="hint">E2EE is currently <strong>${currentState}</strong>. This will <strong>${newState}</strong> end-to-end encryption for the room.</p>`
       break
+    }
     case 'change_threshold':
       container.innerHTML = '<input type="number" id="proposal-threshold" class="input" placeholder="0.51" min="0.01" max="1.0" step="0.01" value="0.51" aria-label="Vote threshold">'
       break
@@ -2691,7 +3291,7 @@ function getProposalPayload(action) {
       return { pubkey, username: known?.username || '', duration_minutes: duration }
     }
     case 'toggle_encryption':
-      return { enable: true }
+      return { enable: !currentRoomConfig?.encrypted }
     case 'change_threshold': {
       const threshold = parseFloat($('#proposal-threshold')?.value)
       if (isNaN(threshold) || threshold < 0.01 || threshold > 1.0) return null
@@ -2782,6 +3382,7 @@ async function handleVote(proposalId, approve) {
 
 async function applyProposal(proposal) {
   if (!currentRoomCode) return
+  const identity = getIdentity()
   const { action, payload } = proposal
   switch (action) {
     case 'change_name':
@@ -2796,6 +3397,21 @@ async function applyProposal(proposal) {
       break
     case 'toggle_encryption':
       currentRoomConfig = await updateConfig(currentRoomCode, { encrypted: payload.enable })
+      if (payload.enable) {
+        try {
+          const existingKey = await getRoomKey(currentRoomCode)
+          if (!existingKey) {
+            const newKey = await initRoomKey(currentRoomCode)
+            pendingKeyRotationBundles = await buildKeyRotationBundles(newKey)
+          }
+          await getOrInitKEMKeyPair(currentRoomCode)
+        } catch (e) {
+          console.warn('E2EE enable failed:', e)
+        }
+      } else {
+        await removeRoomKey(currentRoomCode)
+        pendingKeyRotationBundles = null
+      }
       refreshRoomStatus()
       break
     case 'kick': {
@@ -2812,7 +3428,13 @@ async function applyProposal(proposal) {
       if (kickPeerId) {
         knownPeers.delete(payload.pubkey)
         peerPubkeys.delete(kickPeerId)
+        deletePeerKEMPublicKey(kickPeerId)
       }
+      try {
+        const newKey = await rotateRoomKey(currentRoomCode)
+        pendingKeyRotationBundles = await buildKeyRotationBundles(newKey)
+      } catch {}
+      toast(`Member kicked${payload.duration_minutes === 0 ? ' permanently' : ` for ${payload.duration_minutes}m`}`, 'success')
       break
     }
     case 'join': {
@@ -2887,11 +3509,27 @@ async function applyProposal(proposal) {
   }
 
   appliedConfigUpdates.add(proposal.id)
-  broadcast({
+
+  const configUpdateMsg = {
     type: 'config_update',
     roomCode: currentRoomCode,
-    proposal
-  })
+    proposal,
+    from: identity.pubkey
+  }
+
+  if (pendingKeyRotationBundles) {
+    configUpdateMsg.keyRotationBundles = pendingKeyRotationBundles.map(b => ({
+      targetPubkey: b.targetPubkey,
+      roomKeyBundle: b.bundle,
+      keyVersion: b.keyVersion
+    }))
+    pendingKeyRotationBundles = null
+  }
+
+  const configUpdateSigData = JSON.stringify({ type: configUpdateMsg.type, roomCode: configUpdateMsg.roomCode, proposalId: proposal.id, from: configUpdateMsg.from })
+  configUpdateMsg.sig = await identitySign(configUpdateSigData)
+
+  broadcast(configUpdateMsg)
   refreshRoomStatus()
   renderSidebar(getIdentity(), getRooms())
 

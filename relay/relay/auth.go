@@ -21,6 +21,7 @@ func GenerateNonce() (string, error) {
 }
 
 func VerifySignature(pubkeyHex, signatureB64, nonce string) bool {
+	// P-256 coordinates: 2 × 32 bytes × 2 hex chars = 128
 	if len(pubkeyHex) != 128 {
 		return false
 	}
@@ -66,7 +67,6 @@ func parseECDSASignature(sig []byte) (r, s *big.Int, err error) {
 	}
 
 	offset := 2
-	// Handle long-form length
 	if sig[1]&0x80 != 0 {
 		lenBytes := int(sig[1] & 0x7f)
 		if 2+lenBytes > len(sig) {
@@ -85,6 +85,9 @@ func parseECDSASignature(sig []byte) (r, s *big.Int, err error) {
 		return nil, nil, fmt.Errorf("r extends beyond signature")
 	}
 	r = new(big.Int).SetBytes(sig[offset : offset+rLen])
+	if r.Sign() <= 0 {
+		return nil, nil, fmt.Errorf("r must be positive")
+	}
 	offset += rLen
 
 	if offset >= len(sig) || sig[offset] != 0x02 {
@@ -97,6 +100,19 @@ func parseECDSASignature(sig []byte) (r, s *big.Int, err error) {
 		return nil, nil, fmt.Errorf("s extends beyond signature")
 	}
 	s = new(big.Int).SetBytes(sig[offset : offset+sLen])
+	if s.Sign() <= 0 {
+		return nil, nil, fmt.Errorf("s must be positive")
+	}
+	offset += sLen
+
+	if offset != len(sig) {
+		return nil, nil, fmt.Errorf("trailing data after signature")
+	}
+
+	halfN := new(big.Int).Rsh(elliptic.P256().Params().N, 1)
+	if s.Cmp(halfN) > 0 {
+		return nil, nil, fmt.Errorf("s must be in low half of curve order")
+	}
 
 	return r, s, nil
 }

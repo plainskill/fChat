@@ -1,0 +1,45 @@
+const MAX_QUEUE_SIZE = 100
+const QUEUE_TTL_MS = 300000
+
+let queue = []
+let sendFn = null
+let isConnectedFn = null
+
+export function initRelayQueue(send, isConnected) {
+  sendFn = send
+  isConnectedFn = isConnected
+  queue = []
+}
+
+export function enqueue(payload) {
+  const now = Date.now()
+  queue = queue.filter(e => now - e.ts < QUEUE_TTL_MS)
+  if (queue.length >= MAX_QUEUE_SIZE) queue.shift()
+  queue.push({ payload, ts: now })
+}
+
+export function flush() {
+  if (!isConnectedFn || !isConnectedFn()) return
+  const now = Date.now()
+  const valid = queue.filter(e => now - e.ts < QUEUE_TTL_MS)
+  queue = []
+  for (const entry of valid) {
+    try { sendFn(entry.payload) } catch {}
+  }
+}
+
+export function queueSize() {
+  const now = Date.now()
+  return queue.filter(e => now - e.ts < QUEUE_TTL_MS).length
+}
+
+export function clear() {
+  queue = []
+}
+
+export function getQueueForTesting() {
+  return queue
+}
+
+export const MAX_QUEUE_SIZE_FOR_TESTING = MAX_QUEUE_SIZE
+export const QUEUE_TTL_MS_FOR_TESTING = QUEUE_TTL_MS

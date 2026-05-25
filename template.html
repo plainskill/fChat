@@ -6,9 +6,10 @@
 <title>fChat</title>
 <meta name="description" content="Decentralized chat with democratic governance">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; connect-src *; img-src 'self' data: https://i.ibb.co https://dlvr.sh https://0x0.st; script-src 'self' https://esm.sh 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin="anonymous">
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 *,*::before,*::after{text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
@@ -186,7 +187,10 @@ h1,h2,h3,h4,h5,h6{font-family:var(--font);font-weight:700}
 .msg-delete-btn{position:absolute;top:50%;right:4px;transform:translateY(-50%);opacity:0;pointer-events:none;background:none;border:none;cursor:pointer;font-size:.7rem;line-height:1;color:var(--text-muted);transition:opacity var(--transition),color var(--transition),background var(--transition);padding:2px 4px;border-radius:var(--radius)}
 .message:hover .msg-delete-btn{opacity:1;pointer-events:auto}
 .msg-delete-btn:hover{color:var(--danger);background:var(--danger-bg)}
-.msg-read-rail{position:absolute;left:-6px;top:50%;transform:translateY(-50%);display:flex;align-items:center;padding:0}
+.msg-read-rail{display:flex;align-items:center}
+.message>.msg-read-rail{position:absolute;left:-8px;top:50%;transform:translateY(-50%);margin:0;height:auto;padding:0}
+.bubble-mode .message>.msg-read-rail{left:-24px}
+.bubble-mode .message[data-self]>.msg-read-rail{left:auto;right:-24px}
 .msg-read-pill{display:flex;align-items:center;gap:2px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-full);padding:2px;cursor:pointer;transition:background var(--transition),border-color var(--transition)}
 .msg-read-pill:has(.msg-read-pill-count){padding:2px 6px 2px 2px}
 .msg-read-pill:hover{background:var(--surface-3);border-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
@@ -206,38 +210,79 @@ h1,h2,h3,h4,h5,h6{font-family:var(--font);font-weight:700}
 .msg-text pre{background:var(--surface-2);padding:10px var(--sp-3);border-radius:var(--radius);overflow-x:auto;margin:6px 0;border:1px solid var(--border);box-shadow:var(--shadow-inset);transition:border-color var(--transition-smooth)}
 .msg-text pre:hover{border-color:var(--border-light)}
 .msg-text pre code{background:none;padding:0;border:none;box-shadow:none}
-.code-copy-btn{position:absolute;top:6px;right:6px;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-secondary);font-size:.65rem;font-family:var(--font);font-weight:600;padding:2px 8px;cursor:pointer;opacity:0;transition:opacity var(--transition),background var(--transition),color var(--transition);z-index:2}
-.msg-text pre:hover .code-copy-btn{opacity:1}
-.code-copy-btn:hover{background:var(--accent-subtle);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.code-copy-btn{position:absolute;top:6px;right:6px;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-secondary);font-size:.65rem;font-family:var(--font);font-weight:600;padding:2px 8px;cursor:pointer;transition:background var(--transition),color var(--transition);z-index:2}
+.code-copy-btn:hover{outline:1px solid var(--border-light)}
 .code-copy-btn:active{transform:scale(.95)}
 .msg-text blockquote{border-left:2px solid var(--accent);padding-left:10px;color:var(--text-secondary);margin:6px 0;position:relative}
 .msg-text blockquote::before{content:'';position:absolute;left:0;top:0;bottom:0;width:2px;background:linear-gradient(180deg,var(--accent),transparent);border-radius:1px}
 .msg-text a{color:var(--accent);transition:color var(--transition)}
 .msg-text a:hover{color:var(--accent-hover)}
-.msg-text img{max-width:100%;border-radius:var(--radius);box-shadow:var(--shadow-sm);transition:transform var(--transition-spring)}
+.msg-text img{max-width:300px;border-radius:var(--radius);box-shadow:var(--shadow-sm);transition:transform var(--transition-spring)}
 .msg-text img:hover{transform:scale(1.02)}
+.msg-text .fchat-img{max-width:300px;display:block;margin:6px 0;cursor:zoom-in;border-radius:var(--radius);transition:transform .2s cubic-bezier(.16,1,.3,1),box-shadow .2s ease}
+.msg-text .fchat-img:hover{box-shadow:var(--shadow-md)}
+.img-lightbox{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0);animation:imgLightboxIn .25s cubic-bezier(.16,1,.3,1) forwards;cursor:zoom-out}
+.img-lightbox.closing{animation:imgLightboxOut .15s ease forwards}
+.img-lightbox img{max-height:90vh;max-width:90vw;border-radius:var(--radius-lg);box-shadow:0 8px 40px rgba(0,0,0,.5);animation:imgLightboxZoom .25s cubic-bezier(.16,1,.3,1) forwards}
+.img-lightbox.closing img{animation:imgLightboxShrink .15s ease forwards}
+.img-lightbox-hint{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.6);color:#fff;font-size:.7rem;padding:4px 12px;border-radius:var(--radius-full);pointer-events:none;animation:imgLightboxFade 2s ease forwards}
+@keyframes imgLightboxIn{to{background:rgba(0,0,0,.85)}}
+@keyframes imgLightboxOut{to{background:rgba(0,0,0,0)}}
+@keyframes imgLightboxZoom{from{transform:scale(.92);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes imgLightboxShrink{to{transform:scale(.92);opacity:0}}
+@keyframes imgLightboxFade{0%,60%{opacity:1}to{opacity:0}}
 .msg-system{color:var(--text-muted);font-size:.75rem;padding:4px 0;display:flex;align-items:center;gap:6px;justify-content:center;animation:fadeIn .3s ease}
 .msg-system::before,.msg-system::after{content:'';width:24px;height:0;border-top:1px solid transparent;border-image:var(--gradient-line) 1;flex-shrink:0;transition:width var(--transition-smooth)}
 .msg-system:hover::before,.msg-system:hover::after{width:36px}
 .msg-deleted{color:var(--text-muted);font-style:italic;font-size:.75rem;padding:4px 0;text-align:center;animation:fadeIn .3s ease}
-.bubble-mode .msg-group{margin-bottom:var(--sp-2)}
-.bubble-mode .message{padding:var(--sp-1) var(--sp-3);background:var(--surface-2);border-radius:var(--radius-lg);margin:1px 0 1px 36px;max-width:85%}
-.bubble-mode .message:hover{background:var(--surface-2);border-radius:var(--radius-lg)}
-.bubble-mode .msg-group-header~.message{margin-top:2px}
-.bubble-mode .msg-group-header~.message:first-of-type{border-radius:var(--radius-lg) var(--radius-lg) var(--radius) var(--radius-lg)}
-.bubble-mode .msg-group-header~.message:last-of-type{border-radius:var(--radius-lg) var(--radius) var(--radius-lg) var(--radius-lg)}
-.bubble-mode .msg-group-header~.message:only-of-type{border-radius:var(--radius-lg)}
-.bubble-mode .msg-group-header~.message:first-of-type:last-of-type{border-radius:var(--radius-lg)}
-.bubble-mode .msg-delete-btn{right:-4px;top:-4px;transform:none;opacity:0;pointer-events:none;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--radius-full);width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:.55rem;padding:0}
+.msg-highlight{animation:msgHighlight 2s ease forwards}
+@keyframes msgHighlight{0%{background:color-mix(in srgb,var(--accent) 25%,transparent);border-radius:var(--radius)}to{background:transparent}}
+.bubble-mode .msg-group{margin-bottom:var(--sp-5);overflow:visible;position:relative}
+.bubble-mode .msg-group-header{margin-bottom:var(--sp-1);padding-left:4px}
+.bubble-mode .message{padding:10px 14px;background:var(--surface-2);border-radius:20px;margin:4px 0 0 48px;max-width:65%;min-width:36px;position:relative;animation:msgFlyIn .2s cubic-bezier(.16,1,.3,1) both;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.bubble-mode .message:first-of-type{margin-top:6px}
+.bubble-mode .message[data-self]{margin-left:auto;margin-right:48px;background:var(--accent);color:#fff;box-shadow:0 1px 3px color-mix(in srgb,var(--accent) 25%,rgba(0,0,0,.12))}
+.bubble-mode .message[data-self] .msg-text code{background:rgba(255,255,255,.12);box-shadow:none}
+.bubble-mode .message[data-self] .msg-text pre{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12)}
+.bubble-mode .message[data-self] .msg-text a{color:#fff;text-decoration:underline}
+.bubble-mode .message[data-self] .msg-text blockquote{border-left-color:rgba(255,255,255,.4);color:rgba(255,255,255,.8)}
+.bubble-mode .message[data-self] .msg-text blockquote::before{background:rgba(255,255,255,.4)}
+.bubble-mode .message:not([data-self]){margin-right:auto}
+.bubble-mode .message:not([data-self]):first-of-type{border-top-left-radius:4px}
+.bubble-mode .message[data-self]:first-of-type{border-top-right-radius:4px}
+.bubble-mode .message:not([data-self]):only-of-type{border-top-left-radius:4px}
+.bubble-mode .message[data-self]:only-of-type{border-top-right-radius:4px}
+.bubble-mode .message:not(:first-of-type):not(:last-of-type){border-radius:20px}
+.bubble-mode .message:last-of-type:not(:first-of-type){border-radius:20px}
+.bubble-mode .message[data-self]:last-of-type:not(:first-of-type){border-radius:20px}
+.bubble-mode .message .msg-text{font-size:.88rem;line-height:1.5}
+.bubble-mode .msg-delete-btn{position:absolute;right:-8px;top:50%;transform:translateY(-50%);opacity:0;pointer-events:none;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--radius-full);width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-size:.55rem;padding:0;box-shadow:var(--shadow-sm)}
 .bubble-mode .message:hover .msg-delete-btn{opacity:1;pointer-events:auto}
+.bubble-mode .message[data-self] .msg-delete-btn{right:auto;left:-8px;background:var(--surface-2)}
+.bubble-mode .msg-bubble-time{display:block;font-size:.55rem;color:rgba(255,255,255,.45);text-align:right;margin-top:2px}
+.bubble-mode .msg-read-rail{height:18px;margin-bottom:0;padding:0}
+.bubble-mode .msg-read-pill{display:flex;align-items:center;gap:2px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-full);padding:2px;cursor:pointer;transition:background var(--transition),border-color var(--transition)}
+.bubble-mode .msg-read-pill:has(.msg-read-pill-count){padding:2px 6px 2px 2px}
+.bubble-mode .msg-read-pill:hover{background:var(--surface-3);border-color:color-mix(in srgb,var(--accent) 30%,var(--border))}
+.bubble-mode .msg-read-avatar{width:14px;height:14px;border-radius:var(--radius-full);display:flex;align-items:center;justify-content:center;font-size:7px;font-weight:700;color:#fff;flex-shrink:0}
+.bubble-mode .msg-read-pill-count{font-size:8px;font-weight:600;color:var(--text-muted);line-height:1;white-space:nowrap}
+.bubble-mode .msg-read-pill:hover .msg-read-pill-count{color:var(--text-secondary)}
+.bubble-mode .msg-read-tooltip{position:fixed;z-index:9999;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:var(--sp-2);box-shadow:var(--shadow-lg);min-width:200px;max-width:280px;animation:scaleIn .15s cubic-bezier(.16,1,.3,1) both}
+.bubble-mode .msg-time-inline{font-size:.6rem;opacity:.4;margin-left:6px}
+.bubble-mode .message[data-self] .msg-time-inline{color:rgba(255,255,255,.55)}
+.bubble-mode .date-divider{margin:var(--sp-4) 0}
 .date-divider{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-3) 0 var(--sp-1);color:var(--text-muted);font-size:.65rem;font-weight:600;letter-spacing:.04em;animation:revealIn .4s cubic-bezier(.16,1,.3,1) both}
 .date-divider::before,.date-divider::after{content:'';flex:1;height:1px;background:var(--gradient-line)}
 
 .message-input-area{display:flex;flex-direction:column;padding:var(--sp-2) var(--sp-3);background:var(--gradient-header);border-top:1px solid var(--border);flex-shrink:0;box-shadow:0 -1px 4px rgba(0,0,0,.1);transition:background .3s ease}
 .message-input-area .textarea{border-radius:var(--radius);padding:var(--sp-2) var(--sp-3);font-size:.85rem;margin-bottom:var(--sp-1);background:var(--surface-2);border:1px solid var(--border);box-shadow:var(--shadow-inset);transition:border-color var(--transition-smooth),box-shadow var(--transition-smooth),background var(--transition)}
 .message-input-area .textarea:focus{border-color:var(--accent);box-shadow:var(--shadow-inset),0 0 0 3px var(--accent-subtle)}
+.message-input-area.drag-over .textarea{border-color:var(--accent);box-shadow:var(--shadow-inset),0 0 0 3px var(--accent-subtle);background:var(--accent-subtle)}
 .input-actions{display:flex;justify-content:space-between;align-items:center}
-.input-hints{font-size:.65rem;color:var(--text-muted)}
+.input-hints{font-size:.65rem;color:var(--text-muted);display:flex;align-items:center;gap:var(--sp-2)}
+.btn-img-upload{display:inline-flex;align-items:center;justify-content:center;background:none;border:none;color:var(--text-muted);cursor:pointer;padding:2px;border-radius:var(--radius);transition:color var(--transition),background var(--transition)}
+.btn-img-upload:hover{color:var(--accent);background:var(--accent-subtle)}
+.btn-img-upload:active{transform:scale(.92)}
 .input-btns{display:flex;gap:var(--sp-1)}
 
 .settings-header{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3);border-bottom:1px solid var(--border);flex-shrink:0;background:var(--gradient-header);box-shadow:var(--shadow-sm);transition:background .3s ease}
@@ -569,9 +614,14 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
           <div id="room-empty" class="msg-system" style="display:none">You're the first one here. Share the room code to invite people.</div>
         </div>
         <div class="message-input-area">
-          <textarea id="input-message" class="input textarea" placeholder="Send a message…" rows="1" aria-label="Message input"></textarea>
+          <input type="file" id="input-image" hidden>
+          <textarea id="input-message" class="input textarea" placeholder="Send a message… (Markdown works too!)" rows="1" aria-label="Message input"></textarea>
           <div class="input-actions">
-            <div class="input-hints">Markdown</div>
+            <div class="input-hints">
+              <button id="btn-img" class="btn-img-upload" aria-label="Attach file" title="Attach image or file">
+                <svg viewBox="0 0 24 24" width="16" height="16"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
             <div class="input-btns">
               <button id="btn-propose" class="btn btn-ghost btn-sm">Propose</button>
               <button id="btn-send" class="btn btn-primary btn-sm">Send</button>
@@ -655,7 +705,15 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
             <input type="text" id="input-relay-usage-key" class="input" placeholder="Usage key (optional)">
           </div>
         </div>
-        <div class="settings-section" style="--i:4">
+        <div class="settings-section" style="--i:3">
+          <h3><span class="section-icon">🖼️</span> Image Uploads</h3>
+          <p class="hint" style="margin-bottom:8px"><a href="https://imgbb.com/signup" target="_blank" rel="noopener noreferrer">Sign up</a> at imgbb.com, then get your API key from <a href="https://api.imgbb.com" target="_blank" rel="noopener noreferrer">api.imgbb.com</a> and paste it below. Images upload directly from your browser — no relay needed.</p>
+          <div class="input-row">
+            <input type="text" id="input-imgbb-key" class="input" placeholder="imgbb API key">
+            <button id="btn-save-imgbb" class="btn btn-secondary btn-sm">Save</button>
+          </div>
+        </div>
+        <div class="settings-section" style="--i:5">
           <h3><span class="section-icon">🌐</span> P2P Signaling</h3>
           <p class="hint" style="margin-bottom:10px">fChat uses curated Nostr relays and WebTorrent trackers for P2P signaling. Override to customize.</p>
           <details>
@@ -874,6 +932,17 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
     <div class="btn-row" style="justify-content:flex-end">
       <button id="btn-confirm-cancel" class="btn btn-ghost">Cancel</button>
       <button id="btn-confirm-ok" class="btn btn-danger">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-upload-choice" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="upload-choice-title">
+  <div class="modal" style="max-width:400px">
+    <h3 id="upload-choice-title">Upload Image</h3>
+    <p id="upload-choice-msg" class="hint"></p>
+    <div class="btn-row" style="flex-direction:column;gap:8px;margin-top:12px">
+      <button id="btn-upload-external" class="btn btn-secondary" style="width:100%;justify-content:center">Upload Externally</button>
+      <button id="btn-upload-inline" class="btn btn-ghost" style="width:100%;justify-content:center">Compress &amp; Send Inline (E2EE)</button>
     </div>
   </div>
 </div>

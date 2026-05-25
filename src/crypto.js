@@ -97,7 +97,7 @@ export async function importFromMnemonic(mnemonic) {
     'raw', seed, { name: 'PBKDF2' }, false, ['deriveBits']
   )
   const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: encoder.encode('fchat-identity'), iterations: 600000, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: encoder.encode('fchat-identity'), iterations: 1000000, hash: 'SHA-256' },
     keyMaterial, 256
   )
   const d = ensureValidScalar(new Uint8Array(bits))

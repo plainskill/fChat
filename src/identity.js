@@ -18,6 +18,7 @@ const STUN_OVERRIDE_KEY = 'fchat_stun_override'
 const TURN_SERVERS_KEY = 'fchat_turn_servers'
 const TURN_OVERRIDE_KEY = 'fchat_turn_override'
 const BUBBLE_MODE_KEY = 'fchat_bubble_mode'
+const IMGBB_KEY = 'fchat_imgbb_key'
 
 const DEFAULT_ACCENT = '#9d8ec7'
 
@@ -40,20 +41,16 @@ export async function createIdentity(username) {
     created: Date.now()
   }
 
-  try {
-    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic }))
-    const stored = {
-      username,
-      pubkey,
-      publicJwk,
-      created: identity.created,
-      _enc: Array.from(encData.ct),
-      _encIv: Array.from(encData.iv)
-    }
-    localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
-  } catch {
-    localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity))
+  const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic }), 'identity')
+  const stored = {
+    username,
+    pubkey,
+    publicJwk,
+    created: identity.created,
+    _enc: Array.from(encData.ct),
+    _encIv: Array.from(encData.iv)
   }
+  localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
   currentIdentity = identity
   return identity
 }
@@ -75,20 +72,16 @@ export async function restoreIdentity(words) {
     created: Date.now()
   }
 
-  try {
-    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic: words }))
-    const stored = {
-      username: identity.username,
-      pubkey,
-      publicJwk,
-      created: identity.created,
-      _enc: Array.from(encData.ct),
-      _encIv: Array.from(encData.iv)
-    }
-    localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
-  } catch {
-    localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity))
+  const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic: words }), 'identity')
+  const stored = {
+    username: identity.username,
+    pubkey,
+    publicJwk,
+    created: identity.created,
+    _enc: Array.from(encData.ct),
+    _encIv: Array.from(encData.iv)
   }
+  localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
   currentIdentity = identity
   return identity
 }
@@ -106,7 +99,7 @@ export async function loadIdentity() {
       try {
         const ct = new Uint8Array(data._enc)
         const iv = new Uint8Array(data._encIv)
-        const decrypted = await decryptFromStorage(ct, iv)
+        const decrypted = await decryptFromStorage(ct, iv, 'identity')
         const parsed = JSON.parse(decrypted)
         privateJwk = parsed.privateJwk
         mnemonic = parsed.mnemonic
@@ -282,7 +275,7 @@ export async function setRelayUsageKey(url, key) {
   await relayUsageLock
 }
 
-export function clearAllData() {
+export async function clearAllData() {
   localStorage.removeItem(IDENTITY_KEY)
   localStorage.removeItem(ROOMS_KEY)
   localStorage.removeItem(RELAYS_KEY)
@@ -304,9 +297,16 @@ export function clearAllData() {
     if (key && (key.startsWith('fchat_voted_') || key.startsWith('fchat_nostr') || key.startsWith('fchat_torrent'))) keysToRemove.push(key)
   }
   keysToRemove.forEach(k => localStorage.removeItem(k))
-  indexedDB.databases?.().then(dbs => {
-    dbs.forEach(db => { if (db.name?.startsWith('fchat_')) indexedDB.deleteDatabase(db.name) })
-  })
+  try {
+    const dbs = await (indexedDB.databases?.() || Promise.resolve([]))
+    const deletions = dbs
+      .filter(db => db.name?.startsWith('fchat_'))
+      .map(db => new Promise(resolve => {
+        const req = indexedDB.deleteDatabase(db.name)
+        req.onsuccess = req.onerror = () => resolve()
+      }))
+    await Promise.all(deletions)
+  } catch {}
   currentIdentity = null
 }
 
@@ -371,15 +371,10 @@ export function setNostrOverride(enabled) {
 
 const DEFAULT_NOSTR_RELAYS = [
   'wss://relay.damus.io',
-  'wss://relay.nostr.band',
-  'wss://nostr.wine',
-  'wss://relay.snort.social',
-  'wss://nostr.mutinywallet.com',
-  'wss://relay.nostrich.de',
-  'wss://nostr.slothy.win',
-  'wss://nostr.azzamo.net',
-  'wss://purplerelay.com',
-  'wss://relay.mostr.pub'
+  'wss://nos.lol',
+  'wss://nostr-pub.wellorder.net',
+  'wss://relay.nostr.net',
+  'wss://relay.nostr.band'
 ]
 
 export function getTorrentOverride() {
@@ -489,9 +484,20 @@ export function setTurnOverride(enabled) {
 }
 
 export function getBubbleMode() {
-  return localStorage.getItem(BUBBLE_MODE_KEY) === 'true'
+  try { return localStorage.getItem(BUBBLE_MODE_KEY) === 'true' } catch { return false }
 }
 
-export function setBubbleMode(enabled) {
-  localStorage.setItem(BUBBLE_MODE_KEY, enabled ? 'true' : 'false')
+export function setBubbleMode(v) {
+  try { localStorage.setItem(BUBBLE_MODE_KEY, v ? 'true' : 'false') } catch {}
+}
+
+export function getImgbbKey() {
+  try { return localStorage.getItem(IMGBB_KEY) || '' } catch { return '' }
+}
+
+export function setImgbbKey(key) {
+  try {
+    if (key) localStorage.setItem(IMGBB_KEY, key)
+    else localStorage.removeItem(IMGBB_KEY)
+  } catch {  }
 }

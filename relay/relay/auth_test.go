@@ -51,6 +51,10 @@ func TestVerifySignature_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	halfN := new(big.Int).Rsh(elliptic.P256().Params().N, 1)
+	if s.Cmp(halfN) > 0 {
+		s.Sub(elliptic.P256().Params().N, s)
+	}
 	sigDER := encodeDER(r, s)
 	sigB64 := base64.StdEncoding.EncodeToString(sigDER)
 
@@ -104,6 +108,10 @@ func TestVerifySignature_WrongNonce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	halfN := new(big.Int).Rsh(elliptic.P256().Params().N, 1)
+	if s.Cmp(halfN) > 0 {
+		s.Sub(elliptic.P256().Params().N, s)
+	}
 	sigDER := encodeDER(r, s)
 	sigB64 := base64.StdEncoding.EncodeToString(sigDER)
 
@@ -125,6 +133,41 @@ func TestVerifySignature_NotOnCurve(t *testing.T) {
 	}
 	if VerifySignature(pubkeyHex, "sig==", "nonce") {
 		t.Error("VerifySignature() = true for point not on curve")
+	}
+}
+
+func TestVerifySignature_HighSRejected(t *testing.T) {
+	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubKey := privKey.PublicKey
+
+	xHex := hex.EncodeToString(pubKey.X.Bytes())
+	yHex := hex.EncodeToString(pubKey.Y.Bytes())
+	for len(xHex) < 64 {
+		xHex = "0" + xHex
+	}
+	for len(yHex) < 64 {
+		yHex = "0" + yHex
+	}
+	pubkeyHex := xHex + yHex
+
+	nonce := "test-high-s"
+	hash := sha256.Sum256([]byte(nonce))
+	r, s, err := ecdsa.Sign(rand.Reader, privKey, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	halfN := new(big.Int).Rsh(elliptic.P256().Params().N, 1)
+	if s.Cmp(halfN) <= 0 {
+		s.Sub(elliptic.P256().Params().N, s)
+	}
+	sigDER := encodeDER(r, s)
+	sigB64 := base64.StdEncoding.EncodeToString(sigDER)
+
+	if VerifySignature(pubkeyHex, sigB64, nonce) {
+		t.Error("VerifySignature() = true for high-S signature, want false")
 	}
 }
 

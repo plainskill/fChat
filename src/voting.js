@@ -85,8 +85,7 @@ function formatProposalSummary(category, action, payload) {
     case 'toggle_encryption': return `${payload.enable ? 'Enable' : 'Disable'} E2EE`
     case 'delete_message': {
       const delName = payload.username || `@${(payload.author||'').slice(2,6)}…`
-      const preview = payload.preview && payload.preview !== '[redacted]' ? `: "${payload.preview}"` : ''
-      return `Delete ${delName}'s message${preview}`
+      return `Delete ${delName}'s message`
     }
     case 'change_threshold': return `Change vote threshold to ${payload.threshold}`
     default: return `${category}: ${action}`

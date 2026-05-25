@@ -21,6 +21,7 @@ func main() {
 	maxMsgAge := flag.Duration("max-msg-age", 168*time.Hour, "max message age before eviction")
 	msgRate := flag.Float64("msg-rate", 1.0, "messages per second per client")
 	msgBurst := flag.Int("msg-burst", 10, "message burst per client")
+	maxConns := flag.Int64("max-conns", 0, "max concurrent connections (0 = unlimited)")
 	origins := flag.String("allowed-origins", "", "comma-separated allowed origins (empty = allow all)")
 	tlsCert := flag.String("tls-cert", "", "TLS certificate path (enables HTTPS/WSS)")
 	tlsKey := flag.String("tls-key", "", "TLS private key path (enables HTTPS/WSS)")
@@ -37,7 +38,7 @@ func main() {
 		allowedOrigins = strings.Split(*origins, ",")
 	}
 
-	hub := relay.NewHub(*usageKey, storage, *maxMsgAge, *msgRate, *msgBurst)
+	hub := relay.NewHub(*usageKey, storage, *maxMsgAge, *msgRate, *msgBurst, *maxConns)
 	go hub.Run()
 
 	handler := relay.NewWebSocketHandler(hub, allowedOrigins)
@@ -48,6 +49,7 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 	mux.Handle("/ws/", handler)
+	mux.HandleFunc("/upload", relay.NewUploadHandler(allowedOrigins))
 
 	server := &http.Server{
 		Addr:    *addr,

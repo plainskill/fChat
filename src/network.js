@@ -1,4 +1,5 @@
 import { getTorrentTrackers, getNostrRelays, getNostrOverride, getTorrentOverride, getStunServers, getStunOverride, getTurnServers, getTurnOverride } from './identity.js'
+import { enqueue as enqueueRelay, flush as flushRelayQueue, clear as clearRelayQueue, queueSize as getRelayQueueSize, initRelayQueue } from './relayQueue.js'
 
 export let currentRoom = null
 export let connectedPeers = new Map()
@@ -42,12 +43,7 @@ function buildIceServers() {
     }
   } else if (!stunOverride) {
     servers.push({ urls: 'stun:stun.l.google.com:19302' })
-    servers.push({ urls: 'stun:stun1.l.google.com:19302' })
-    servers.push({ urls: 'stun:stun2.l.google.com:19302' })
-    servers.push({ urls: 'stun:stun3.l.google.com:19302' })
-    servers.push({ urls: 'stun:stun4.l.google.com:19302' })
-    servers.push({ urls: 'stun:stun.stunprotocol.org:3478' })
-    servers.push({ urls: 'stun:stun.nextcloud.com:443' })
+    servers.push({ urls: 'stun:stun.cloudflare.com:3478' })
   }
 
   if (turnOverride && turnServers.length > 0) {
@@ -293,6 +289,10 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
     authenticated: false
   }
   relayConnectionState = state
+  initRelayQueue(
+    (payload) => { if (relayWs && relayWs.readyState === WebSocket.OPEN) relayWs.send(payload) },
+    () => relayWs && relayWs.readyState === WebSocket.OPEN
+  )
 
   return new Promise((resolve, reject) => {
     let settled = false
@@ -326,6 +326,7 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
           ws.send(JSON.stringify({ type: 'subscribe', roomId: state.roomCode }))
           relayWs = ws
           relayReconnectAttempts = 0
+          flushRelayQueue()
           if (!settled) { settled = true; resolve(ws) }
           return
         }
@@ -377,23 +378,35 @@ export function disconnectRelay() {
   relayConnectionState = null
   if (relayReconnectTimer) { clearTimeout(relayReconnectTimer); relayReconnectTimer = null }
   relayReconnectAttempts = 0
+  clearRelayQueue()
   if (relayWs) { relayWs.close(); relayWs = null }
 }
 
 export function sendToRelay(data) {
+  const payload = JSON.stringify({ type: 'message', message: data })
   if (relayWs && relayWs.readyState === WebSocket.OPEN) {
-    relayWs.send(JSON.stringify({ type: 'message', message: data }))
+    relayWs.send(payload)
+  } else {
+    enqueueRelay(payload)
   }
 }
 
 export function sendToRelayRaw(data) {
+  const payload = JSON.stringify(data)
   if (relayWs && relayWs.readyState === WebSocket.OPEN) {
-    relayWs.send(JSON.stringify(data))
+    relayWs.send(payload)
+  } else {
+    enqueueRelay(payload)
   }
 }
 
 export function requestRelaySync(roomCode, sinceTs) {
+  const payload = JSON.stringify({ type: 'sync_request', roomId: roomCode, since: sinceTs })
   if (relayWs && relayWs.readyState === WebSocket.OPEN) {
-    relayWs.send(JSON.stringify({ type: 'sync_request', roomId: roomCode, since: sinceTs }))
+    relayWs.send(payload)
+  } else {
+    enqueueRelay(payload)
   }
 }
+
+export { getRelayQueueSize, clearRelayQueue }

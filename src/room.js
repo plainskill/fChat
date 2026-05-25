@@ -1,6 +1,7 @@
 import { sha256, secureRandomBytes } from './utils.js'
 import { sign as cryptoSign, getPrivateKey, getIdentity } from './identity.js'
 import { saveMessage, getMessages, saveConfig, getConfig, saveMessages } from './storage.js'
+import { getRoomKey, encryptMessage } from './e2ee.js'
 
 const IMMUTABLE_FIELDS = new Set(['creator'])
 
@@ -16,7 +17,7 @@ const DEFAULT_CONFIG = {
   vote_threshold: 0.51,
   standard_expiry_ms: 86400000,
   quick_expiry_ms: 3600000,
-  max_msg_length: 10240,
+  max_msg_length: 1 << 20,
   proposal_cooldown: 0,
   max_proposals: 3,
   invite_only: false,
@@ -62,11 +63,32 @@ export async function createChatMessage(roomCode, text) {
   if (!identity) throw new Error('No identity')
 
   const config = await getConfig(roomCode) || getDefaultConfig()
-  if (text.length > config.max_msg_length) throw new Error('Message too long (max ' + config.max_msg_length + ' chars)')
+  const maxLen = config.max_msg_length || (1 << 20)
+  if (text.length > maxLen) throw new Error('Message too long (max ' + maxLen + ' chars)')
   checkRateLimit(config)
 
   const lastId = getLastMessageId(roomCode)
   const ts = Date.now()
+
+  let content
+  let idInput
+
+  if (config.encrypted) {
+    const roomKey = await getRoomKey(roomCode)
+    if (roomKey) {
+      const { ciphertext, iv } = await encryptMessage(roomKey.key, text, roomCode)
+      const ctB64 = btoa(String.fromCharCode(...ciphertext))
+      const ivB64 = btoa(String.fromCharCode(...iv))
+      content = { ciphertext: ctB64, iv: ivB64, encrypted: true, keyVersion: roomKey.version }
+      idInput = ctB64
+    } else {
+      throw new Error('Room is encrypted but no E2EE key is available. Wait for key exchange to complete.')
+    }
+  } else {
+    content = { text, encrypted: false }
+    idInput = text
+  }
+
   const msg = {
     type: 'chat',
     id: '',
@@ -74,11 +96,11 @@ export async function createChatMessage(roomCode, text) {
     author: identity.pubkey,
     username: identity.username,
     ts,
-    content: { text, encrypted: false },
+    content,
     sig: ''
   }
 
-  msg.id = await sha256(lastId + identity.pubkey + ts + text)
+  msg.id = await sha256(lastId + identity.pubkey + ts + idInput)
   msg.sig = await signMessage(msg)
   setLastMessageId(roomCode, msg.id)
   registerMessageId(roomCode, msg.id)

@@ -3,7 +3,9 @@ package relay
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,8 +16,9 @@ const (
 	writeWait      = 10 * time.Second
 	pongWait       = 60 * time.Second
 	pingPeriod     = (pongWait * 9) / 10
-	maxMessageSize = 32768
+	maxMessageSize = 1 << 20
 	sendBufSize    = 256
+	authTimeout    = 30 * time.Second
 )
 
 type WebSocketHandler struct {
@@ -48,14 +51,28 @@ func NewWebSocketHandler(hub *Hub, allowedOrigins []string) *WebSocketHandler {
 }
 
 func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !h.hub.canAcceptConn() {
+		http.Error(w, "too many connections", http.StatusServiceUnavailable)
+		return
+	}
+
+	ip := extractIP(r)
+	if !h.hub.checkIPRateLimit(ip) {
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+		return
+	}
+
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("upgrade error: %v", err)
 		return
 	}
 
+	h.hub.incConn()
+
 	nonce, err := GenerateNonce()
 	if err != nil {
+		h.hub.decConn()
 		conn.Close()
 		return
 	}
@@ -74,6 +91,20 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	go client.writePump()
 	go client.readPump()
+}
+
+func extractIP(r *http.Request) string {
+	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+		if idx := strings.Index(fwd, ","); idx != -1 {
+			return strings.TrimSpace(fwd[:idx])
+		}
+		return strings.TrimSpace(fwd)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 type Client struct {
@@ -102,7 +133,7 @@ func (c *Client) readPump() {
 	}()
 
 	c.conn.SetReadLimit(maxMessageSize)
-	c.conn.SetReadDeadline(time.Now().Add(pongWait))
+	c.conn.SetReadDeadline(time.Now().Add(authTimeout))
 	c.conn.SetPongHandler(func(string) error {
 		c.conn.SetReadDeadline(time.Now().Add(pongWait))
 		return nil
@@ -116,6 +147,13 @@ func (c *Client) readPump() {
 			}
 			break
 		}
+
+		if !c.authenticated {
+			c.conn.SetReadDeadline(time.Now().Add(authTimeout))
+		} else {
+			c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		}
+
 		c.hub.incoming <- &IncomingMessage{client: c, data: message}
 	}
 }

@@ -61,14 +61,35 @@ func (s *Storage) StoreForSubscribers(subscriberPubkeys []string, roomID string,
 		return
 	}
 
+	if len(subscriberPubkeys) == 0 {
+		return
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		log.Printf("storage: failed to begin transaction: %v", err)
+		return
+	}
+
+	stmt, err := tx.Prepare("INSERT OR IGNORE INTO inboxes (user_pubkey, message_id, room_id) VALUES (?, ?, ?)")
+	if err != nil {
+		tx.Rollback()
+		log.Printf("storage: failed to prepare inbox insert: %v", err)
+		return
+	}
+	defer stmt.Close()
+
 	for _, pk := range subscriberPubkeys {
-		_, err := s.db.Exec(
-			"INSERT OR IGNORE INTO inboxes (user_pubkey, message_id, room_id) VALUES (?, ?, ?)",
-			pk, msgID, roomID,
-		)
+		_, err := stmt.Exec(pk, msgID, roomID)
 		if err != nil {
+			tx.Rollback()
 			log.Printf("storage: failed to add inbox entry for %s: %v", pk[:16], err)
+			return
 		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		log.Printf("storage: failed to commit inbox entries: %v", err)
 	}
 }
 
@@ -99,18 +120,30 @@ func (s *Storage) GetMessages(userPubkey, roomID string, since int64) ([]json.Ra
 func (s *Storage) EvictOlderThan(maxAge time.Duration) (int64, error) {
 	cutoff := time.Now().Add(-maxAge).UnixMilli()
 
-	_, err := s.db.Exec(`
-		DELETE FROM inboxes WHERE message_id IN (
-			SELECT id FROM messages WHERE timestamp < ?
-		)`, cutoff)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 
-	result, err := s.db.Exec("DELETE FROM messages WHERE timestamp < ?", cutoff)
+	_, err = tx.Exec(`
+		DELETE FROM inboxes WHERE message_id IN (
+			SELECT id FROM messages WHERE timestamp < ?
+		)`, cutoff)
 	if err != nil {
+		tx.Rollback()
 		return 0, err
 	}
+
+	result, err := tx.Exec("DELETE FROM messages WHERE timestamp < ?", cutoff)
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+
 	return result.RowsAffected()
 }
 

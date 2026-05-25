@@ -2,12 +2,20 @@
   "name": "fchat",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Decentralized chat with democratic governance",
   "scripts": {
     "build": "node build.mjs",
-    "dev": "node build.mjs --dev"
+    "dev": "node build.mjs --dev",
+    "test": "node --test test/*.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.24.0"
+    "esbuild": "^0.24.0",
+    "fake-indexeddb": "^6.2.5"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "^0.6.1",
+    "dompurify": "^3.4.5",
+    "marked": "^18.0.4"
   }
 }

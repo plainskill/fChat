@@ -1,0 +1,153 @@
+package relay
+
+import (
+	"encoding/json"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const (
+	maxUploadSize   = 64 << 20
+	uploadTarget    = "https://dlvr.sh/api/upload"
+	uploadTargetAlt = "https://0x0.st"
+)
+
+func NewUploadHandler(allowedOrigins []string) http.HandlerFunc {
+	allowed := make(map[string]bool)
+	for _, o := range allowedOrigins {
+		allowed[o] = true
+	}
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if len(allowed) > 0 {
+			origin := r.Header.Get("Origin")
+			if !allowed[origin] {
+				w.Header().Set("Access-Control-Allow-Origin", "null")
+				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		} else {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, "failed to read file", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		pr, pw := io.Pipe()
+		writer := multipart.NewWriter(pw)
+
+		go func() {
+			defer pw.Close()
+			defer writer.Close()
+			part, err := writer.CreateFormFile("file", header.Filename)
+			if err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+			if _, err := io.Copy(part, file); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+		}()
+
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, uploadTarget, pr)
+		if err != nil {
+			http.Error(w, "upload failed", http.StatusInternalServerError)
+			return
+		}
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		req.Header.Set("Origin", "https://dlvr.sh")
+
+		client := &http.Client{Timeout: 120 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			log.Printf("upload proxy error (dlvr.sh): %v", err)
+		} else {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var result struct {
+					URL string `json:"url"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&result) == nil && result.URL != "" {
+					w.Header().Set("Content-Type", "text/plain")
+					w.WriteHeader(http.StatusOK)
+					w.Write([]byte(result.URL))
+					return
+				}
+			}
+			resp.Body.Close()
+			log.Printf("dlvr.sh returned %d, trying 0x0.st", resp.StatusCode)
+		}
+
+		file.Seek(0, io.SeekStart)
+		pr2, pw2 := io.Pipe()
+		writer2 := multipart.NewWriter(pw2)
+		go func() {
+			defer pw2.Close()
+			defer writer2.Close()
+			part, err := writer2.CreateFormFile("file", header.Filename)
+			if err != nil {
+				pw2.CloseWithError(err)
+				return
+			}
+			if _, err := io.Copy(part, file); err != nil {
+				pw2.CloseWithError(err)
+				return
+			}
+		}()
+
+		req2, err := http.NewRequestWithContext(r.Context(), http.MethodPost, uploadTargetAlt, pr2)
+		if err != nil {
+			http.Error(w, "upload failed", http.StatusInternalServerError)
+			return
+		}
+		req2.Header.Set("Content-Type", writer2.FormDataContentType())
+
+		resp2, err := client.Do(req2)
+		if err != nil {
+			log.Printf("upload proxy error (0x0.st): %v", err)
+			http.Error(w, "upload proxy failed", http.StatusBadGateway)
+			return
+		}
+		defer resp2.Body.Close()
+
+		if resp2.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp2.Body, 512))
+			log.Printf("0x0.st returned %d: %s", resp2.StatusCode, string(body))
+			http.Error(w, "upload rejected by host", resp2.StatusCode)
+			return
+		}
+
+		urlBytes, err := io.ReadAll(io.LimitReader(resp2.Body, 1024))
+		if err != nil {
+			http.Error(w, "failed to read upload response", http.StatusInternalServerError)
+			return
+		}
+
+		url := strings.TrimSpace(string(urlBytes))
+		if url == "" || !strings.HasPrefix(url, "https://") {
+			http.Error(w, "invalid upload response", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(url))
+	}
+}

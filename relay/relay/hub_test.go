@@ -12,7 +12,7 @@ func TestHub_HandleAuth_Valid(t *testing.T) {
 	}
 	defer storage.Close()
 
-	hub := NewHub("testkey", storage, 168*60*60*1e9, 1.0, 10)
+	hub := NewHub("testkey", storage, 168*60*60*1e9, 1.0, 10, 0)
 	go hub.Run()
 	defer hub.Close()
 
@@ -46,7 +46,7 @@ func TestHub_HandleAuth_InvalidNonce(t *testing.T) {
 	storage, _ := NewStorage(t.TempDir() + "/test.db")
 	defer storage.Close()
 
-	hub := NewHub("", storage, 168*60*60*1e9, 1.0, 10)
+	hub := NewHub("", storage, 168*60*60*1e9, 1.0, 10, 0)
 	go hub.Run()
 	defer hub.Close()
 
@@ -80,7 +80,7 @@ func TestHub_HandleAuth_InvalidUsageKey(t *testing.T) {
 	storage, _ := NewStorage(t.TempDir() + "/test.db")
 	defer storage.Close()
 
-	hub := NewHub("secret", storage, 168*60*60*1e9, 1.0, 10)
+	hub := NewHub("secret", storage, 168*60*60*1e9, 1.0, 10, 0)
 	go hub.Run()
 	defer hub.Close()
 
@@ -112,7 +112,7 @@ func TestHub_UnauthenticatedMessageIgnored(t *testing.T) {
 	storage, _ := NewStorage(t.TempDir() + "/test.db")
 	defer storage.Close()
 
-	hub := NewHub("", storage, 168*60*60*1e9, 1.0, 10)
+	hub := NewHub("", storage, 168*60*60*1e9, 1.0, 10, 0)
 	go hub.Run()
 	defer hub.Close()
 
@@ -135,6 +135,77 @@ func TestHub_UnauthenticatedMessageIgnored(t *testing.T) {
 	case <-client.send:
 		t.Error("unauthenticated client should not receive response for non-auth message")
 	default:
+	}
+}
+
+func TestHub_ConnectionLimit(t *testing.T) {
+	storage, _ := NewStorage(t.TempDir() + "/test.db")
+	defer storage.Close()
+
+	hub := NewHub("", storage, 168*60*60*1e9, 1.0, 10, 2)
+	defer hub.Close()
+
+	if !hub.canAcceptConn() {
+		t.Error("should accept when under limit")
+	}
+	hub.incConn()
+	hub.incConn()
+	if hub.canAcceptConn() {
+		t.Error("should reject when at limit")
+	}
+	hub.decConn()
+	if !hub.canAcceptConn() {
+		t.Error("should accept after decrement")
+	}
+}
+
+func TestHub_InvalidUsername(t *testing.T) {
+	storage, _ := NewStorage(t.TempDir() + "/test.db")
+	defer storage.Close()
+
+	hub := NewHub("", storage, 168*60*60*1e9, 1.0, 10, 0)
+	go hub.Run()
+	defer hub.Close()
+
+	client := &Client{
+		hub:         hub,
+		send:        make(chan []byte, 10),
+		nonce:       "nonce",
+		rateLimiter: NewRateLimiter(1.0, 10),
+	}
+
+	envelope := map[string]json.RawMessage{
+		"type":     json.RawMessage(`"auth"`),
+		"nonce":    json.RawMessage(`"nonce"`),
+		"pubkey":   json.RawMessage(`"pk"`),
+		"username": json.RawMessage(`"bad user!"`),
+	}
+
+	hub.incoming <- &IncomingMessage{client: client, data: mustMarshal(envelope)}
+	msg := <-client.send
+
+	var resp map[string]string
+	json.Unmarshal(msg, &resp)
+	if resp["reason"] != "invalid_username" {
+		t.Errorf("reason = %q, want invalid_username", resp["reason"])
+	}
+}
+
+func TestIsValidUsername(t *testing.T) {
+	tests := []struct {
+		name  string
+		valid bool
+	}{
+		{"alice", true},
+		{"bob_123", true},
+		{"", false},
+		{"a b", false},
+		{string(make([]byte, 65)), false},
+	}
+	for _, tt := range tests {
+		if isValidUsername(tt.name) != tt.valid {
+			t.Errorf("isValidUsername(%q) = %v, want %v", tt.name, !tt.valid, tt.valid)
+		}
 	}
 }
 
