@@ -22,11 +22,12 @@ const (
 )
 
 type WebSocketHandler struct {
-	hub     *Hub
-	upgrader websocket.Upgrader
+	hub            *Hub
+	upgrader       websocket.Upgrader
+	trustedProxies int
 }
 
-func NewWebSocketHandler(hub *Hub, allowedOrigins []string) *WebSocketHandler {
+func NewWebSocketHandler(hub *Hub, allowedOrigins []string, trustedProxies int) *WebSocketHandler {
 	allowed := make(map[string]bool)
 	for _, o := range allowedOrigins {
 		allowed[o] = true
@@ -47,6 +48,7 @@ func NewWebSocketHandler(hub *Hub, allowedOrigins []string) *WebSocketHandler {
 			WriteBufferSize: 1024,
 			CheckOrigin:     checkOrigin,
 		},
+		trustedProxies: trustedProxies,
 	}
 }
 
@@ -56,7 +58,7 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := extractIP(r)
+	ip := h.extractIP(r)
 	if !h.hub.checkIPRateLimit(ip) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
@@ -93,12 +95,16 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go client.readPump()
 }
 
-func extractIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		if idx := strings.Index(fwd, ","); idx != -1 {
-			return strings.TrimSpace(fwd[:idx])
+func (h *WebSocketHandler) extractIP(r *http.Request) string {
+	if h.trustedProxies > 0 {
+		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+			parts := strings.Split(fwd, ",")
+			idx := len(parts) - h.trustedProxies
+			if idx < 0 {
+				idx = 0
+			}
+			return strings.TrimSpace(parts[idx])
 		}
-		return strings.TrimSpace(fwd)
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

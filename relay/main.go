@@ -22,6 +22,7 @@ func main() {
 	msgRate := flag.Float64("msg-rate", 1.0, "messages per second per client")
 	msgBurst := flag.Int("msg-burst", 10, "message burst per client")
 	maxConns := flag.Int64("max-conns", 0, "max concurrent connections (0 = unlimited)")
+	trustedProxies := flag.Int("trusted-proxies", 0, "number of trusted reverse proxies (enables X-Forwarded-For trust)")
 	origins := flag.String("allowed-origins", "", "comma-separated allowed origins (empty = allow all)")
 	tlsCert := flag.String("tls-cert", "", "TLS certificate path (enables HTTPS/WSS)")
 	tlsKey := flag.String("tls-key", "", "TLS private key path (enables HTTPS/WSS)")
@@ -41,7 +42,7 @@ func main() {
 	hub := relay.NewHub(*usageKey, storage, *maxMsgAge, *msgRate, *msgBurst, *maxConns)
 	go hub.Run()
 
-	handler := relay.NewWebSocketHandler(hub, allowedOrigins)
+	handler := relay.NewWebSocketHandler(hub, allowedOrigins, *trustedProxies)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +50,7 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 	mux.Handle("/ws/", handler)
-	mux.HandleFunc("/upload", relay.NewUploadHandler(allowedOrigins))
+	mux.HandleFunc("/upload", relay.NewUploadHandler(allowedOrigins, *usageKey))
 
 	server := &http.Server{
 		Addr:    *addr,

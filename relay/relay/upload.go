@@ -16,7 +16,7 @@ const (
 	uploadTargetAlt = "https://0x0.st"
 )
 
-func NewUploadHandler(allowedOrigins []string) http.HandlerFunc {
+func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc {
 	allowed := make(map[string]bool)
 	for _, o := range allowedOrigins {
 		allowed[o] = true
@@ -25,6 +25,11 @@ func NewUploadHandler(allowedOrigins []string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if usageKey != "" && r.Header.Get("X-Usage-Key") != usageKey {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 

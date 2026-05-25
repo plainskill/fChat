@@ -337,18 +337,10 @@ export async function encryptForStorage(plaintext, context) {
 export async function decryptFromStorage(ct, iv, context) {
   const key = await getIdentityEncryptionKey()
   const aad = context ? new TextEncoder().encode(context) : undefined
-  try {
-    const pt = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv, additionalData: aad }, key, ct
-    )
-    return new TextDecoder().decode(pt)
-  } catch {
-    if (!context) throw new Error('decrypt failed')
-    const pt = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv }, key, ct
-    )
-    return new TextDecoder().decode(pt)
-  }
+  const pt = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv, additionalData: aad }, key, ct
+  )
+  return new TextDecoder().decode(pt)
 }
 
 export async function getResolvedProposalIds(roomCode) {

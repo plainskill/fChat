@@ -182,6 +182,22 @@ function getRelayUploadUrl() {
   }
 }
 
+function getRelayUploadUsageKey() {
+  if (!relayWs || relayWs.readyState !== WebSocket.OPEN) return ''
+  try {
+    const wsOrigin = new URL(relayWs.url).origin
+    const relays = getRelays(currentRoomCode)
+    for (const url of relays) {
+      try {
+        if (new URL(url).origin === wsOrigin) {
+          return getRelayUsageKey(url) || ''
+        }
+      } catch {}
+    }
+  } catch {}
+  return ''
+}
+
 async function handleImageFile(file) {
   const encrypted = currentRoomConfig?.encrypted
   const imgbbKey = getImgbbKey()
@@ -220,7 +236,9 @@ async function handleImageFile(file) {
   if (relayUrl) uploads.push(async () => {
     const blob = await resizeImage(file)
     const f = new FormData(); f.append('file', blob, file.name || 'image.jpg')
-    const resp = await fetch(relayUrl, { method: 'POST', body: f })
+    const usageKey = getRelayUploadUsageKey()
+    const headers = usageKey ? { 'X-Usage-Key': usageKey } : {}
+    const resp = await fetch(relayUrl, { method: 'POST', body: f, headers })
     if (!resp.ok) throw new Error('relay')
     const url = (await resp.text()).trim()
     if (!url || !url.startsWith('https://')) throw new Error('bad url')
@@ -286,7 +304,9 @@ async function handleFileUpload(file) {
   const uploads = []
   if (relayUrl) uploads.push(async () => {
     const f = new FormData(); f.append('file', file, file.name)
-    const resp = await fetch(relayUrl, { method: 'POST', body: f })
+    const usageKey = getRelayUploadUsageKey()
+    const headers = usageKey ? { 'X-Usage-Key': usageKey } : {}
+    const resp = await fetch(relayUrl, { method: 'POST', body: f, headers })
     if (!resp.ok) throw new Error('relay ' + resp.status)
     const url = (await resp.text()).trim()
     if (!url || !url.startsWith('https://')) throw new Error('bad url')
@@ -644,7 +664,11 @@ async function enterRoom(code) {
 
   if (currentRoomConfig?.encrypted) {
     try {
-      const existingKey = await getRoomKey(currentRoomCode)
+      let existingKey = await getRoomKey(currentRoomCode)
+      if (!existingKey) {
+        await new Promise(r => setTimeout(r, 2000))
+        existingKey = await getRoomKey(currentRoomCode)
+      }
       if (!existingKey) {
         await initRoomKey(currentRoomCode)
         toast('E2EE room key initialized', 'success')
@@ -1055,8 +1079,8 @@ async function handlePeerMessage(data, peerId) {
     }
 
     const sigInput = kemPubKeyData
-      ? JSON.stringify({ nonce: data.nonce, kemPubKey: kemPubKeyData })
-      : data.nonce
+      ? JSON.stringify({ nonce: data.nonce, kemPubKey: kemPubKeyData, roomCode: currentRoomCode })
+      : JSON.stringify({ nonce: data.nonce, roomCode: currentRoomCode })
     const sig = await identitySign(sigInput)
     sendToPeer(peerId, {
       type: 'join_request',
@@ -1083,8 +1107,8 @@ async function handlePeerMessage(data, peerId) {
     pendingJoins.delete(peerId)
 
     const sigInput = data.kemPubKey
-      ? JSON.stringify({ nonce: data.nonce, kemPubKey: data.kemPubKey })
-      : data.nonce
+      ? JSON.stringify({ nonce: data.nonce, kemPubKey: data.kemPubKey, roomCode: data.roomCode })
+      : JSON.stringify({ nonce: data.nonce, roomCode: data.roomCode })
     const valid = await verifySignature(data.pubkey, data.sig, sigInput)
     if (!valid) return
 
@@ -3038,8 +3062,8 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     if (encrypt) {
       const pw = $('#export-password').value
       const pw2 = $('#export-password-confirm').value
-      if (!pw || pw.length < 4) {
-        $('#export-password-error').textContent = 'Password must be at least 4 characters.'
+      if (!pw || pw.length < 12) {
+        $('#export-password-error').textContent = 'Password must be at least 12 characters.'
         $('#export-password-error').style.display = ''
         return
       }

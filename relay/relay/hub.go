@@ -329,10 +329,8 @@ func (h *Hub) handleRoomMessage(client *Client, envelope map[string]json.RawMess
 	} else {
 		const maxFutureDrift = 5 * 60 * 1000
 		const maxPastDrift = 24 * 60 * 60 * 1000
-		if msgTs.Ts > now+maxFutureDrift {
-			msgTs.Ts = now
-		} else if msgTs.Ts < now-maxPastDrift {
-			msgTs.Ts = now
+		if msgTs.Ts > now+maxFutureDrift || msgTs.Ts < now-maxPastDrift {
+			return
 		}
 	}
 
