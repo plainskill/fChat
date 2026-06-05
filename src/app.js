@@ -87,32 +87,68 @@ async function initMarkdown() {
 
 function highlightMentions(text) {
   const me = getIdentity()
-  if (!me) return text
-
-  const myUsername = me.username
-  const myShort = pubKeyShort(me.pubkey)
-
   const patterns = []
 
   // @room — word-boundary terminated so @roommate doesn't match
-  patterns.push('@room\\b')
+  patterns.push({ re: '@room\\b', type: 'room' })
 
-  // @username — case-insensitive, word-boundary terminated
-  if (myUsername) {
-    const escaped = myUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    patterns.push(`@${escaped}\\b`)
+  // All known usernames (deduplicated by lowercase)
+  if (knownPeers) {
+    const seen = new Set()
+    for (const [pubkey, peer] of knownPeers) {
+      if (!peer?.username) continue
+      const lower = peer.username.toLowerCase()
+      if (seen.has(lower)) continue
+      seen.add(lower)
+      const escaped = peer.username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      patterns.push({
+        re: `@${escaped}\\b`,
+        type: 'user',
+        username: peer.username,
+        pubkey,
+        isSelf: me && pubkey === me.pubkey
+      })
+    }
   }
 
-  // Short pubkey (e.g. @a1b2…c3d4) — matches notification detection
-  if (myShort) {
-    const escaped = myShort.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    patterns.push(escaped)
+  // Short pubkeys for all known peers (before usernames to win on overlap)
+  if (knownPeers) {
+    for (const [pubkey] of knownPeers) {
+      const short = pubKeyShort(pubkey)
+      if (!short) continue
+      const escaped = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      patterns.push({
+        re: escaped,
+        type: 'key',
+        pubkey,
+        isSelf: me && pubkey === me.pubkey
+      })
+    }
   }
 
   if (patterns.length === 0) return text
 
-  const re = new RegExp(patterns.join('|'), 'gi')
-  return text.replace(re, '<span class="mention">$&</span>')
+  // Longer patterns first so short pubkeys beat partial username matches
+  patterns.sort((a, b) => b.re.length - a.re.length)
+
+  const re = new RegExp(patterns.map(p => `(${p.re})`).join('|'), 'gi')
+  return text.replace(re, (...args) => {
+    const match = args[0]
+    for (let i = 0; i < patterns.length; i++) {
+      if (args[i + 1] !== undefined) {
+        const p = patterns[i]
+        let html = '<span class="mention'
+        if (p.isSelf) html += ' mention-self'
+        html += '"'
+        if (p.type === 'room') html += ' data-mention="room"'
+        else if (p.type === 'user') html += ` data-mention="user" data-pubkey="${p.pubkey}"`
+        else if (p.type === 'key') html += ` data-mention="key" data-pubkey="${p.pubkey}"`
+        html += `>${match}</span>`
+        return html
+      }
+    }
+    return match
+  })
 }
 
 function renderMarkdown(text) {
@@ -392,7 +428,16 @@ function insertTextAtCursor(text) {
 async function enrichMessagesWithPlaintext(msgs) {
   if (!currentRoomCode) return msgs
   const config = currentRoomConfig
-  if (!config?.encrypted) return msgs
+
+  // Non-encrypted rooms: still run through renderMarkdown for mention highlighting
+  if (!config?.encrypted) {
+    return msgs.map(m => ({
+      ...m,
+      _plaintext: m.content?.text || '',
+      _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
+    }))
+  }
+
   const roomKey = await getRoomKey(currentRoomCode)
   if (!roomKey) return msgs.map(m => ({
     ...m,
@@ -733,6 +778,18 @@ async function enterRoom(code) {
 
   const memberCount = getApprovedMemberCount()
   const emptyEl = $('#room-empty')
+
+  // Populate knownPeers from loaded messages before first enrichment
+  // so mention highlighting works immediately (not just on refreshMessageList re-render)
+  knownPeers.set(identity.pubkey, { pubkey: identity.pubkey, username: identity.username })
+  for (const m of msgs) {
+    if (m.author && m.author !== 'system' && m.username && !knownPeers.has(m.author)) {
+      knownPeers.set(m.author, { pubkey: m.author, username: m.username })
+    }
+  }
+  if (currentRoomConfig?.creator && !knownPeers.has(currentRoomConfig.creator)) {
+    knownPeers.set(currentRoomConfig.creator, { pubkey: currentRoomConfig.creator, username: 'Creator' })
+  }
 
   const enriched = await enrichMessagesWithPlaintext(msgs)
   renderMessages(enriched, identity, readReceipts, knownPeers)
@@ -2510,12 +2567,27 @@ async function wireEvents() {
     const mention = e.target.closest('.mention')
     if (!mention) return
     e.stopPropagation()
-    const me = getIdentity()
-    if (!me?.pubkey) return
-    try {
-      await navigator.clipboard.writeText(me.pubkey)
-      toast('Public key copied!', 'success')
-    } catch { toast('Failed to copy', 'error') }
+
+    const type = mention.dataset.mention
+
+    if (type === 'room') {
+      if (!currentRoomCode) return
+      try {
+        await navigator.clipboard.writeText(formatRoomCode(currentRoomCode))
+        toast('Room code copied!', 'success')
+      } catch { toast('Failed to copy', 'error') }
+      return
+    }
+
+    if (type === 'user' || type === 'key') {
+      const pubkey = mention.dataset.pubkey
+      if (!pubkey) return
+      try {
+        await navigator.clipboard.writeText(pubkey)
+        toast('Public key copied!', 'success')
+      } catch { toast('Failed to copy', 'error') }
+      return
+    }
   })
 
   $('#btn-members')?.addEventListener('click', () => {

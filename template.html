@@ -204,8 +204,10 @@ h1,h2,h3,h4,h5,h6{font-family:var(--font);font-weight:700}
 .msg-read-tooltip-pubkey{font-family:var(--mono);font-size:.6rem;color:var(--text-muted);word-break:break-all;cursor:pointer;padding:1px 3px;border-radius:3px;transition:background var(--transition);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .msg-read-tooltip-pubkey:hover{background:var(--accent-subtle);color:var(--accent)}
 .msg-text{word-break:break-word;line-height:1.5;font-size:.85rem}
-.msg-text .mention{color:var(--accent);font-weight:600;background:color-mix(in srgb,var(--accent) 12%,transparent);padding:0 2px;border-radius:3px;transition:background var(--transition)}
-.msg-text .mention:hover{background:color-mix(in srgb,var(--accent) 20%,transparent);cursor:pointer}
+.msg-text .mention{color:var(--text-secondary);background:color-mix(in srgb,var(--text-secondary) 8%,transparent);font-weight:500;padding:0 2px;border-radius:3px;transition:background var(--transition)}
+.msg-text .mention:hover{background:color-mix(in srgb,var(--text-secondary) 14%,transparent);cursor:pointer}
+.msg-text .mention-self{color:var(--accent);font-weight:600;background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.msg-text .mention-self:hover{background:color-mix(in srgb,var(--accent) 20%,transparent)}
 .msg-text p{margin:0}
 .msg-text p+p{margin-top:6px}
 .msg-text code{background:var(--surface-2);padding:1px 4px;border-radius:3px;font-size:.8em;box-shadow:var(--shadow-inset);transition:background var(--transition)}
