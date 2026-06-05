@@ -92,14 +92,18 @@ function highlightMentions(text) {
   // @room — word-boundary terminated so @roommate doesn't match
   patterns.push({ re: '@room\\b', type: 'room' })
 
-  // All known usernames (deduplicated by lowercase)
+  // All known usernames (only unique ones — duplicates are ambiguous)
   if (knownPeers) {
-    const seen = new Set()
+    const freq = new Map()
+    for (const [, peer] of knownPeers) {
+      if (!peer?.username) continue
+      const lower = peer.username.toLowerCase()
+      freq.set(lower, (freq.get(lower) || 0) + 1)
+    }
     for (const [pubkey, peer] of knownPeers) {
       if (!peer?.username) continue
       const lower = peer.username.toLowerCase()
-      if (seen.has(lower)) continue
-      seen.add(lower)
+      if (freq.get(lower) > 1) continue  // skip ambiguous usernames
       const escaped = peer.username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       patterns.push({
         re: `@${escaped}\\b`,
@@ -111,14 +115,26 @@ function highlightMentions(text) {
     }
   }
 
-  // Short pubkeys for all known peers (before usernames to win on overlap)
+  // Full and short pubkeys for all known peers (full first to win on overlap)
   if (knownPeers) {
     for (const [pubkey] of knownPeers) {
+      if (pubkey) {
+        patterns.push({
+          re: pubkey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+          type: 'key',
+          pubkey,
+          isSelf: me && pubkey === me.pubkey,
+          action: 'copy-username'
+        })
+      }
       const short = pubKeyShort(pubkey)
       if (!short) continue
-      const escaped = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      // Match both Unicode ellipsis (…) and three dots (...) —
+      // users typing a short pubkey will use three dots
+      const shortRe = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+                            .replace('…', '(?:…|\\.\\.\\.)')
       patterns.push({
-        re: escaped,
+        re: shortRe,
         type: 'key',
         pubkey,
         isSelf: me && pubkey === me.pubkey
@@ -142,7 +158,10 @@ function highlightMentions(text) {
         html += '"'
         if (p.type === 'room') html += ' data-mention="room"'
         else if (p.type === 'user') html += ` data-mention="user" data-pubkey="${p.pubkey}"`
-        else if (p.type === 'key') html += ` data-mention="key" data-pubkey="${p.pubkey}"`
+        else if (p.type === 'key') {
+          html += ` data-mention="key" data-pubkey="${p.pubkey}"`
+          if (p.action === 'copy-username') html += ' data-action="copy-username"'
+        }
         html += `>${match}</span>`
         return html
       }
@@ -1629,7 +1648,8 @@ async function handlePeerMessage(data, peerId) {
         if (
           lowerText.includes('@room') ||
           (myUsername && lowerText.includes('@' + myUsername)) ||
-          text.includes(myShort)
+          text.includes(myShort) ||
+          (me.pubkey && text.includes(me.pubkey))
         ) {
           playPingSound()
         }
@@ -2566,7 +2586,7 @@ async function wireEvents() {
   document.addEventListener('click', async (e) => {
     const mention = e.target.closest('.mention')
     if (!mention) return
-    e.stopPropagation()
+    e.stopImmediatePropagation()
 
     const type = mention.dataset.mention
 
@@ -2582,6 +2602,21 @@ async function wireEvents() {
     if (type === 'user' || type === 'key') {
       const pubkey = mention.dataset.pubkey
       if (!pubkey) return
+
+      // Full pubkey mentions copy the username (you already see the key)
+      if (mention.dataset.action === 'copy-username') {
+        const peer = knownPeers?.get(pubkey)
+        const username = peer?.username
+        if (username) {
+          try {
+            await navigator.clipboard.writeText(username)
+            toast(`Username "${username}" copied!`, 'success')
+          } catch { toast('Failed to copy', 'error') }
+          return
+        }
+        // fall through to copy pubkey if username isn't known
+      }
+
       try {
         await navigator.clipboard.writeText(pubkey)
         toast('Public key copied!', 'success')
