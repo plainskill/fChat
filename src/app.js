@@ -95,7 +95,7 @@ function highlightMentions(text) {
   // All known usernames (only unique ones — duplicates are ambiguous)
   if (knownPeers) {
     const freq = new Map()
-    for (const [, peer] of knownPeers) {
+    for (const peer of knownPeers.values()) {
       if (!peer?.username) continue
       const lower = peer.username.toLowerCase()
       freq.set(lower, (freq.get(lower) || 0) + 1)
@@ -120,7 +120,7 @@ function highlightMentions(text) {
     for (const [pubkey] of knownPeers) {
       if (pubkey) {
         patterns.push({
-          re: pubkey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+          re: '\\b' + pubkey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b',
           type: 'key',
           pubkey,
           isSelf: me && pubkey === me.pubkey,
@@ -129,10 +129,14 @@ function highlightMentions(text) {
       }
       const short = pubKeyShort(pubkey)
       if (!short) continue
-      // Match both Unicode ellipsis (…) and three dots (...) —
-      // users typing a short pubkey will use three dots
-      const shortRe = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-                            .replace('…', '(?:…|\\.\\.\\.)')
+      // Escape regex-special chars.  The short pubkey format is
+      // @XXXX…YYYY (hex chars only), so this is a no-op on current
+      // data — kept as defense-in-depth if the format ever changes.
+      const escapedShort = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      // Replace the literal ellipsis with an alternation that matches
+      // both the Unicode ellipsis (…) and three dots (...), since users
+      // who manually type a short pubkey will use periods.
+      const shortRe = escapedShort.replace('…', '(?:…|\\.\\.\\.)') + '\\b'
       patterns.push({
         re: shortRe,
         type: 'key',
@@ -1638,6 +1642,9 @@ async function handlePeerMessage(data, peerId) {
       knownPeers.set(data.author, { pubkey: data.author, username: data.username })
     }
     if (getPingEnabled()) {
+      // Fire-and-forget: decrypt is async but we don't block message
+      // rendering on the ping check.  getMessageTextInline returns ''
+      // on any error, so this won't reject in practice.
       getMessageTextInline(data).then(text => {
         if (!text) return
         const me = getIdentity()
@@ -1649,11 +1656,13 @@ async function handlePeerMessage(data, peerId) {
           lowerText.includes('@room') ||
           (myUsername && lowerText.includes('@' + myUsername)) ||
           text.includes(myShort) ||
+          // Loose substring match — catches mentions even when the
+          // pubkey appears inline without @-prefix (e.g. code blocks)
           (me.pubkey && text.includes(me.pubkey))
         ) {
           playPingSound()
         }
-      })
+      }).catch(() => {})
     }
     await refreshMessageList()
   }
@@ -3798,9 +3807,22 @@ async function getMessageTextInline(data) {
   }
 }
 
+// Reuse a single AudioContext to avoid exhausting the browser limit
+// (~6 concurrent contexts in Chrome).  Created lazily on first ping.
+let _pingAudioCtx = null
+function _getPingAudioCtx() {
+  if (!_pingAudioCtx) {
+    _pingAudioCtx = new (window.AudioContext || window.webkitAudioContext)()
+  }
+  if (_pingAudioCtx.state === 'suspended') {
+    _pingAudioCtx.resume()
+  }
+  return _pingAudioCtx
+}
+
 function playPingSound() {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)()
+    const ctx = _getPingAudioCtx()
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
     osc.connect(gain)
