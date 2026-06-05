@@ -43,7 +43,7 @@ export function tallyVotes(proposal, memberCount) {
   const noVotes = votes.length - yesVotes
   const totalVotes = votes.length
   const quorum = memberCount <= 1 ? 1 : Math.max(2, Math.ceil(memberCount * 0.25))
-  const threshold = Math.max(0.5, proposal.threshold || 0.51)
+  const threshold = Math.max(0.5, proposal.threshold || 0.5)
 
   if (totalVotes < quorum) return { passed: false, failed: false, reason: 'quorum', yesVotes, noVotes, totalVotes, memberCount }
 
@@ -64,9 +64,9 @@ export function tallyVotes(proposal, memberCount) {
 }
 
 function formatProposalSummary(category, action, payload) {
-  const shortKey = payload.pubkey ? payload.pubkey.slice(2, 6) : ''
+  const shortKey = payload.pubkey ? pubKeyShort(payload.pubkey) : ''
   const memberName = payload.pubkey
-    ? (payload.username ? `${payload.username} (@${shortKey})` : `@${shortKey}…`)
+    ? (payload.username ? `${payload.username} (${shortKey})` : shortKey)
     : 'member'
   switch (action) {
     case 'change_name': return `Change room name to "${payload.name || '?'}"`
@@ -84,7 +84,7 @@ function formatProposalSummary(category, action, payload) {
     case 'unban_proposals': return `Restore proposal rights to ${memberName}`
     case 'toggle_encryption': return `${payload.enable ? 'Enable' : 'Disable'} E2EE`
     case 'delete_message': {
-      const delName = payload.username || `@${(payload.author||'').slice(2,6)}…`
+      const delName = payload.username || pubKeyShort(payload.author||'')
       return `Delete ${delName}'s message`
     }
     case 'change_threshold': return `Change vote threshold to ${payload.threshold}`

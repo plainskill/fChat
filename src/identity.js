@@ -18,6 +18,7 @@ const STUN_OVERRIDE_KEY = 'fchat_stun_override'
 const TURN_SERVERS_KEY = 'fchat_turn_servers'
 const TURN_OVERRIDE_KEY = 'fchat_turn_override'
 const BUBBLE_MODE_KEY = 'fchat_bubble_mode'
+const PING_ENABLED_KEY = 'fchat_ping_enabled'
 const IMGBB_KEY = 'fchat_imgbb_key'
 
 const DEFAULT_ACCENT = '#9d8ec7'
@@ -290,6 +291,7 @@ export async function clearAllData() {
   localStorage.removeItem(NOSTR_OVERRIDE_KEY)
   localStorage.removeItem(TORRENT_OVERRIDE_KEY)
   localStorage.removeItem('fchat_theme')
+  localStorage.removeItem(PING_ENABLED_KEY)
   localStorage.removeItem(CUSTOM_ACCENTS_KEY)
   const keysToRemove = []
   for (let i = 0; i < localStorage.length; i++) {
@@ -501,3 +503,10 @@ export function setImgbbKey(key) {
     else localStorage.removeItem(IMGBB_KEY)
   } catch {  }
 }
+
+export function getPingEnabled() {
+  try { return localStorage.getItem(PING_ENABLED_KEY) !== 'false' } catch { return true }
+}
+
+export function setPingEnabled(v) {
+  try { localStorage.setItem(PING_ENABLED_KEY, v ? 'true' : 'false') } catch {} }

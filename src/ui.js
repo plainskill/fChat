@@ -38,8 +38,8 @@ export { avatarColor, avatarHTML }
 
 export function usernameHTML(pubkey, username, knownPeers) {
   const name = username || knownPeers?.get(pubkey)?.username || null
-  const shortKey = pubkey.slice(2, 6)
-  const displayName = name ? `${name} (@${shortKey})` : `@${shortKey}\u2026`
+  const short = pubKeyShort(pubkey)
+  const displayName = name ? `${name} (${short})` : short
   return `${avatarHTML(pubkey, displayName, 20)}<span class="msg-author" data-pubkey="${pubkey}" style="color:${avatarColor(pubkey)}">${escapeHtml(displayName)}</span>`
 }
 
@@ -343,6 +343,45 @@ export function initRoomStatusClickHandlers() {
   })
 }
 
+export function updateReadRails(messages, identity, readReceipts, knownPeers) {
+  const area = $('#message-area')
+  if (!area) return
+  area.querySelectorAll('.msg-read-rail').forEach(el => el.remove())
+  if (!readReceipts || readReceipts.size === 0) return
+  const idToIndex = new Map()
+  messages.forEach((m, i) => { if (m.id) idToIndex.set(m.id, i) })
+  const readerLastIndex = new Map()
+  for (const [reader, data] of readReceipts) {
+    if (reader === identity?.pubkey) continue
+    const idx = idToIndex.get(data.lastReadId)
+    if (idx !== undefined) readerLastIndex.set(reader, { idx, username: data.username || null })
+  }
+  if (readerLastIndex.size === 0) return
+  const msgReaders = new Map()
+  for (const [reader, { idx, username: receiptUsername }] of readerLastIndex) {
+    const msg = messages[idx]
+    if (!msg || msg.type !== 'chat') continue
+    if (msg.author === reader) continue
+    if (!msgReaders.has(idx)) msgReaders.set(idx, [])
+    msgReaders.get(idx).push({ pubkey: reader, username: knownPeers?.get(reader)?.username || receiptUsername || null })
+  }
+  for (const [lastIdx, readers] of msgReaders) {
+    const msg = messages[lastIdx]
+    const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
+    if (!existingEl) continue
+    const isSelf = msg.author === identity?.pubkey
+    const first = readers[0]
+    const extra = readers.length - 1
+    const firstName = first.username || pubKeyShort(first.pubkey)
+    const rail = document.createElement('div')
+    rail.className = 'msg-read-rail'
+    if (isSelf) rail.dataset.self = ''
+    const allPubkeys = readers.map(r => r.pubkey).join(',')
+    rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${first.pubkey}" data-read-all-pubkeys="${escapeHtml(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
+    existingEl.insertBefore(rail, existingEl.firstChild)
+  }
+}
+
 export function renderMessages(messages, identity, readReceipts, knownPeers) {
   const area = $('#message-area')
   _knownPeers = knownPeers
@@ -443,8 +482,8 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
       newMessageCount++
       const isSelf = msg.author === identity?.pubkey
       const username = isSelf ? identity.username : (msg.username || null)
-      const shortKey = msg.author.slice(2, 6)
-      const authorName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
+      const shortKey = pubKeyShort(msg.author)
+      const authorName = username ? `${username} (${shortKey})` : shortKey
       const inBubbleMode = area.classList.contains('bubble-mode')
       const gap = msg.ts - lastTs > 300000 || msg.author !== lastAuthor
 
@@ -622,8 +661,8 @@ export function renderMembers(members, identity, status = {}) {
   list.innerHTML = members.map((m, i) => {
     const isSelf = m.pubkey === identity?.pubkey
     const username = isSelf ? identity.username : (m.username || null)
-    const shortKey = m.pubkey.slice(2, 6)
-    const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
+    const shortKey = pubKeyShort(m.pubkey)
+    const displayName = username ? `${username} (${shortKey})` : shortKey
     const isMuted = mutedList.some(b => {
       const pk = typeof b === 'object' ? b.pubkey : b
       if (pk !== m.pubkey) return false
@@ -825,8 +864,8 @@ function showReadTooltip(pubkeys, anchorEl) {
   tip.innerHTML = pubkeys.map(pk => {
     const known = _knownPeers?.get(pk)
     const username = known?.username || _readReceipts?.get(pk)?.username || null
-    const shortKey = pk.slice(2, 6)
-    const displayName = username ? `${username} (@${shortKey})` : `@${shortKey}\u2026`
+    const shortKey = pubKeyShort(pk)
+    const displayName = username ? `${username} (${shortKey})` : shortKey
     return `<div class="msg-read-tooltip-row"><span class="msg-read-tooltip-name" style="color:${avatarColor(pk)}">${escapeHtml(displayName)}</span><span class="msg-read-tooltip-pubkey" data-copy-pubkey="${pk}">${pk}</span></div>`
   }).join('')
   document.body.appendChild(tip)

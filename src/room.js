@@ -14,7 +14,7 @@ const CONFIG_MERGE_WHITELIST = new Set([
 const DEFAULT_CONFIG = {
   name: '',
   encrypted: true,
-  vote_threshold: 0.51,
+  vote_threshold: 0.5,
   standard_expiry_ms: 86400000,
   quick_expiry_ms: 3600000,
   max_msg_length: 1 << 20,

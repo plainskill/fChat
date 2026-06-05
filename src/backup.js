@@ -1,4 +1,4 @@
-import { getIdentity, getRooms, getRelays, getRelayUsageKey, getAccentColor, getCustomAccents, getNostrOverride, getNostrRelays, getTorrentOverride, getTorrentTrackers, getStunOverride, getStunServers, getTurnOverride, getTurnServers, clearAllData, restoreIdentity, updateUsername, setRelays, setRelayUsageKey, setAccentColor, addCustomAccent, setNostrOverride, setNostrRelays, setTorrentOverride, setTorrentTrackers, setStunOverride, setStunServers, setTurnOverride, setTurnServers, addRoom } from './identity.js'
+import { getIdentity, getRooms, getRelays, getRelayUsageKey, getAccentColor, getCustomAccents, getNostrOverride, getNostrRelays, getTorrentOverride, getTorrentTrackers, getStunOverride, getStunServers, getTurnOverride, getTurnServers, clearAllData, restoreIdentity, updateUsername, setRelays, setRelayUsageKey, setAccentColor, addCustomAccent, setNostrOverride, setNostrRelays, setTorrentOverride, setTorrentTrackers, setStunOverride, setStunServers, setTurnOverride, setTurnServers, addRoom, getPingEnabled, setPingEnabled } from './identity.js'
 import { getMessages, getConfig, getAllProposals, getResolvedProposals, getReadReceipts, saveMessages, saveConfig, saveProposal, saveResolvedProposalId, saveReadReceipt, saveMessage, getVoteRecords } from './storage.js'
 
 const BACKUP_VERSION = 1
@@ -30,7 +30,8 @@ export async function exportBackup(scope = 'light', password = null) {
       stunOverride: getStunOverride(),
       stunServers: getStunServers(),
       turnOverride: getTurnOverride(),
-      turnServers: getTurnServers()
+      turnServers: getTurnServers(),
+      pingEnabled: getPingEnabled()
     },
     voteRecords: {}
   }
@@ -137,6 +138,7 @@ export async function restoreBackup(data) {
   if (data.settings?.stunOverride !== undefined) setStunOverride(data.settings.stunOverride)
   if (data.settings?.turnServers) setTurnServers(data.settings.turnServers)
   if (data.settings?.turnOverride !== undefined) setTurnOverride(data.settings.turnOverride)
+  if (data.settings?.pingEnabled !== undefined) setPingEnabled(data.settings.pingEnabled)
 
   for (const room of (data.rooms || [])) {
     await addRoom(room.code, room.name, room.status || 'active')

@@ -1,6 +1,6 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
-import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey } from './identity.js'
+import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, updateReadRails, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML } from './ui.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey, getPingEnabled, setPingEnabled } from './identity.js'
 import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, relayWs } from './network.js'
@@ -85,6 +85,36 @@ async function initMarkdown() {
   }
 }
 
+function highlightMentions(text) {
+  const me = getIdentity()
+  if (!me) return text
+
+  const myUsername = me.username
+  const myShort = pubKeyShort(me.pubkey)
+
+  const patterns = []
+
+  // @room — word-boundary terminated so @roommate doesn't match
+  patterns.push('@room\\b')
+
+  // @username — case-insensitive, word-boundary terminated
+  if (myUsername) {
+    const escaped = myUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    patterns.push(`@${escaped}\\b`)
+  }
+
+  // Short pubkey (e.g. @a1b2…c3d4) — matches notification detection
+  if (myShort) {
+    const escaped = myShort.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    patterns.push(escaped)
+  }
+
+  if (patterns.length === 0) return text
+
+  const re = new RegExp(patterns.join('|'), 'gi')
+  return text.replace(re, '<span class="mention">$&</span>')
+}
+
 function renderMarkdown(text) {
   try {
     text = text.replace(/```[ ]?fchat-base64-img\n([\s\S]*?)```/g, (_, b64) => {
@@ -95,6 +125,7 @@ function renderMarkdown(text) {
   } catch {}
   if (!markdownReady || !markedFn || !DOMPurifyFn) return text
   try {
+    text = highlightMentions(text)
     const html = markedFn.parse(text)
     return DOMPurifyFn.sanitize(html)
   } catch {
@@ -804,8 +835,8 @@ async function enterRoom(code) {
 }
 
 async function admitPeer(peerId, pubkey, username) {
-  const shortKey = pubkey.slice(2, 6)
-  const displayName = username ? `${username} (${shortKey})` : pubKeyShort(pubkey)
+  const shortKey = pubKeyShort(pubkey)
+  const displayName = username ? `${username} (${shortKey})` : shortKey
   refreshRoomStatus()
 
   const msgs = await loadMessages(currentRoomCode)
@@ -880,8 +911,8 @@ function resolveUsernames(summary, payload) {
 }
 
 function formatJoinRequestSummary(pubkey, username) {
-  const shortKey = pubkey.slice(2, 6)
-  const name = username ? `${username} (@${shortKey})` : `@${shortKey}…`
+  const short = pubKeyShort(pubkey)
+  const name = username ? `${username} (${short})` : short
   return `${name} is requesting to join this room`
 }
 
@@ -1060,7 +1091,14 @@ async function handlePeerMessage(data, peerId) {
       const sigValid = await verifySignature(data.pubkey, data.sig, JSON.stringify(challengePayload))
       if (!sigValid) return
     }
-    if (data.pubkey && !peerPubkeys.has(peerId)) {
+    if (data.pubkey) {
+      const oldPeerId = [...peerPubkeys.entries()].find(([_, pk]) => pk === data.pubkey)?.[0]
+      if (oldPeerId && oldPeerId !== peerId) {
+        peerPubkeys.delete(oldPeerId)
+        pendingJoins.delete(oldPeerId)
+        deletePeerKEMPublicKey(oldPeerId)
+        peerGuard.cleanupPeer(oldPeerId, data.pubkey)
+      }
       peerPubkeys.set(peerId, data.pubkey)
       knownPeers.set(data.pubkey, { pubkey: data.pubkey, username: data.username || null })
     }
@@ -1230,6 +1268,7 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'join_rejected') {
+    if (!currentRoomCode) return
     if (data.pubkey && !peerPubkeys.has(peerId)) {
       peerPubkeys.set(peerId, data.pubkey)
       knownPeers.set(data.pubkey, { pubkey: data.pubkey, username: data.username || null })
@@ -1259,7 +1298,14 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (data.type === 'join_approved') {
-    if (data.pubkey && !peerPubkeys.has(peerId)) {
+    if (data.pubkey) {
+      const oldPeerId = [...peerPubkeys.entries()].find(([_, pk]) => pk === data.pubkey)?.[0]
+      if (oldPeerId && oldPeerId !== peerId) {
+        peerPubkeys.delete(oldPeerId)
+        pendingJoins.delete(oldPeerId)
+        deletePeerKEMPublicKey(oldPeerId)
+        peerGuard.cleanupPeer(oldPeerId, data.pubkey)
+      }
       peerPubkeys.set(peerId, data.pubkey)
       knownPeers.set(data.pubkey, { pubkey: data.pubkey, username: data.username || null })
     }
@@ -1515,6 +1561,23 @@ async function handlePeerMessage(data, peerId) {
     if (data.author && data.username) {
       knownPeers.set(data.author, { pubkey: data.author, username: data.username })
     }
+    if (getPingEnabled()) {
+      getMessageTextInline(data).then(text => {
+        if (!text) return
+        const me = getIdentity()
+        if (!me || data.author === me.pubkey) return
+        const myUsername = me.username?.toLowerCase()
+        const myShort = pubKeyShort(me.pubkey)
+        const lowerText = text.toLowerCase()
+        if (
+          lowerText.includes('@room') ||
+          (myUsername && lowerText.includes('@' + myUsername)) ||
+          text.includes(myShort)
+        ) {
+          playPingSound()
+        }
+      })
+    }
     await refreshMessageList()
   }
 
@@ -1532,7 +1595,9 @@ async function handlePeerMessage(data, peerId) {
     readReceipts.set(data.reader, { lastReadId: data.lastReadId, ts: data.ts, username: data.username || null })
     if (data.username) knownPeers.set(data.reader, { pubkey: data.reader, username: data.username })
     await saveReadReceipt(currentRoomCode, { reader: data.reader, username: data.username || null, lastReadId: data.lastReadId, ts: data.ts })
-    await refreshMessageList()
+    const msgs = await loadMessages(currentRoomCode)
+    const enriched = await enrichMessagesWithPlaintext(msgs)
+    updateReadRails(enriched, getIdentity(), readReceipts, knownPeers)
     return
   }
 
@@ -1809,6 +1874,32 @@ async function handlePeerMessage(data, peerId) {
     currentRoomConfig = { ...currentRoomConfig, ...configChanges }
     currentRoomConfig.config_version = (currentRoomConfig.config_version || 0) + 1
     await updateConfig(currentRoomCode, { ...configChanges, config_version: currentRoomConfig.config_version })
+
+    const selfPubkey = getIdentity()?.pubkey
+    if (selfPubkey && action === 'kick' && payload.pubkey === selfPubkey) {
+      toast('You have been kicked from this room', 'error')
+      const kickedCode = currentRoomCode
+      if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
+      await leaveRoom()
+      await removeRoom(kickedCode)
+      currentRoomCode = null
+      currentRoomConfig = null
+      knownPeers.clear()
+      peerPubkeys.clear()
+      pendingJoins.clear()
+      clearPeerKEMData()
+      pendingProposals = []
+      seenMessageIds.clear()
+      readReceipts.clear()
+      lastSentReadId = null
+      isApproved = true
+      const overlay = document.getElementById('approval-overlay')
+      if (overlay) overlay.style.display = 'none'
+      showHome()
+      renderSidebar(getIdentity(), getRooms())
+      return
+    }
+
     if (action === 'join') {
       const identity = getIdentity()
       if (identity && payload.pubkey === identity.pubkey) {
@@ -2415,6 +2506,18 @@ async function wireEvents() {
     }
   })
 
+  document.addEventListener('click', async (e) => {
+    const mention = e.target.closest('.mention')
+    if (!mention) return
+    e.stopPropagation()
+    const me = getIdentity()
+    if (!me?.pubkey) return
+    try {
+      await navigator.clipboard.writeText(me.pubkey)
+      toast('Public key copied!', 'success')
+    } catch { toast('Failed to copy', 'error') }
+  })
+
   $('#btn-members')?.addEventListener('click', () => {
     const panel = $('#members-panel')
     panel.classList.toggle('open')
@@ -3003,6 +3106,14 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     }
   })
 
+  const setPingActive = (on) => {
+    $('#btn-ping-on')?.classList.toggle('active', on)
+    $('#btn-ping-off')?.classList.toggle('active', !on)
+  }
+  setPingActive(getPingEnabled())
+  $('#btn-ping-on')?.addEventListener('click', () => { setPingEnabled(true); setPingActive(true) })
+  $('#btn-ping-off')?.addEventListener('click', () => { setPingEnabled(false); setPingActive(false) })
+
   $('#btn-bubble-flat')?.addEventListener('click', () => {
     setBubbleMode(false)
     document.getElementById('message-area')?.classList.remove('bubble-mode')
@@ -3559,6 +3670,43 @@ async function applyProposal(proposal) {
 
   if (!configVerified) requestConfigFromPeers()
   else if (getApprovedMemberCount() > 1) requestConfigFromPeers()
+}
+
+async function getMessageTextInline(data) {
+  if (!data.content?.encrypted) {
+    return data.content?.text || ''
+  }
+  try {
+    const roomKey = await getRoomKey(currentRoomCode)
+    if (!roomKey) return ''
+    const ct = atob(data.content.ciphertext)
+    const ctBytes = new Uint8Array(ct.length)
+    for (let i = 0; i < ct.length; i++) ctBytes[i] = ct.charCodeAt(i)
+    const iv = atob(data.content.iv)
+    const ivBytes = new Uint8Array(iv.length)
+    for (let i = 0; i < iv.length; i++) ivBytes[i] = iv.charCodeAt(i)
+    return await decryptMessage(roomKey.key, ctBytes, ivBytes, currentRoomCode)
+  } catch {
+    return ''
+  }
+}
+
+function playPingSound() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(880, ctx.currentTime)
+    osc.frequency.setValueAtTime(1100, ctx.currentTime + 0.08)
+    osc.frequency.setValueAtTime(1320, ctx.currentTime + 0.16)
+    gain.gain.setValueAtTime(0.15, ctx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3)
+    osc.start(ctx.currentTime)
+    osc.stop(ctx.currentTime + 0.3)
+  } catch {}
 }
 
 boot().catch(e => {
