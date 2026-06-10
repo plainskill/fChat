@@ -3,13 +3,13 @@ import { enqueue as enqueueRelay, flush as flushRelayQueue, clear as clearRelayQ
 
 export let currentRoom = null
 export let connectedPeers = new Map()
-export let relayWs = null
+export let activeRelay = null
 let relayReconnectTimer = null
 let relayReconnectAttempts = 0
 let relayConnectionState = null
 
-const RELAY_RECONNECT_BASE = 2000
-const RELAY_RECONNECT_MAX = 30000
+const RELAY_RECONNECT_BASE = 500
+const RELAY_RECONNECT_MAX = 15000
 export let selfId = null
 let heartbeatTimer = null
 let reconnectTimer = null
@@ -22,11 +22,20 @@ let roomTopic = null
 let onPeerMessageCb = null
 let onPeerJoinCb = null
 let onPeerLeaveCb = null
-const MAX_RAPID_RECONNECTS = 3
-const RAPID_RECONNECT_INTERVAL = 2000
-const BACKOFF_DELAY = 30000
+let onReconnectCb = null
+const MAX_RAPID_RECONNECTS = 5
+const RAPID_RECONNECT_INTERVAL = 1000
+const BACKOFF_DELAY = 10000
 
 const APP_ID = 'fchat-v0.1'
+
+const DEFAULT_STUN_SERVERS = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478',
+  'stun:stun.twilio.com:3478',
+  'stun:stun.1und1.de:3478',
+  'stun:stun.mixer.com:3478'
+]
 
 function buildIceServers() {
   const servers = []
@@ -42,8 +51,9 @@ function buildIceServers() {
       servers.push({ urls: url })
     }
   } else if (!stunOverride) {
-    servers.push({ urls: 'stun:stun.l.google.com:19302' })
-    servers.push({ urls: 'stun:stun.cloudflare.com:3478' })
+    for (const url of DEFAULT_STUN_SERVERS) {
+      servers.push({ urls: url })
+    }
   }
 
   if (turnOverride && turnServers.length > 0) {
@@ -74,7 +84,7 @@ function startHeartbeat() {
       lastPeerActivity = now
       reconnectAttempts = 0
     }
-    if (connectedPeers.size === 0 && (now - lastPeerActivity) > 5000) {
+    if (connectedPeers.size === 0 && (now - lastPeerActivity) > 4000) {
       if (!isReconnecting && lastJoinedTopics) {
         if (reconnectAttempts >= MAX_RAPID_RECONNECTS) {
           if (!reconnectTimer) {
@@ -91,7 +101,7 @@ function startHeartbeat() {
         lastPeerActivity = now
       }
     }
-  }, 2000)
+  }, 1000)
 }
 
 function stopHeartbeat() {
@@ -111,9 +121,14 @@ async function attemptReconnect() {
     const msgCb = onPeerMessageCb
     const joinCb = onPeerJoinCb
     const leaveCb = onPeerLeaveCb
+    const reconnCb = onReconnectCb
     await leaveRoom()
-    await joinRoom(code, topic, msgCb, joinCb, leaveCb)
+    if (typeof reconnCb === 'function') {
+      try { reconnCb(code) } catch (e) { console.warn('Reconnect callback error:', e) }
+    }
+    await joinRoom(code, topic, msgCb, joinCb, leaveCb, reconnCb)
   } catch (e) {
+    console.warn('Reconnect attempt failed:', e.message || e)
   } finally {
     isReconnecting = false
   }
@@ -128,11 +143,12 @@ export async function getConnectionHealth() {
   }
 }
 
-export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave) {
+export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave, onReconnect) {
   selfId = crypto.randomUUID()
   onPeerMessageCb = onPeerMessage
   onPeerJoinCb = onPeerJoin
   onPeerLeaveCb = onPeerLeave
+  onReconnectCb = onReconnect
   roomCode = code
   roomTopic = topic
   lastJoinedTopics = { code, topic }
@@ -148,64 +164,80 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   torrentSend = null
   connectedPeers.clear()
 
-  const rtcConfig = { iceServers: buildIceServers() }
+  const rtcConfig = {
+    iceServers: buildIceServers(),
+    bundlePolicy: 'max-bundle',
+    iceTransportPolicy: 'all'
+  }
 
   const nostrOverride = getNostrOverride()
   const torrentOverride = getTorrentOverride()
   const customNostrRelays = nostrOverride ? getNostrRelays() : []
   const customTorrentTrackers = torrentOverride ? getTorrentTrackers() : []
 
-  try {
-    const trysteroNostr = await import('@trystero-p2p/nostr')
-    const config = { appId: APP_ID, rtcConfig }
-    if (customNostrRelays.length > 0) {
-      config.relayConfig = { urls: customNostrRelays }
-    }
-    nostrRoom = trysteroNostr.joinRoom(config, topic)
-    const [send, onMessage] = nostrRoom.makeAction('msg')
-    nostrSend = send
-    onMessage(onPeerMessage)
-
-    nostrRoom.onPeerJoin(peerId => {
-      if (!connectedPeers.has(peerId)) {
-        connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'nostr' })
-        if (onPeerJoinCb) onPeerJoinCb(peerId)
+  // Parallel Nostr join
+  const nostrPromise = (async () => {
+    try {
+      const trysteroNostr = await import('@trystero-p2p/nostr')
+      const config = { appId: APP_ID, rtcConfig }
+      if (customNostrRelays.length > 0) {
+        config.relayConfig = { urls: customNostrRelays }
       }
-    })
-    nostrRoom.onPeerLeave(peerId => {
-      connectedPeers.delete(peerId)
-      if (onPeerLeaveCb) onPeerLeaveCb(peerId)
-    })
-  } catch (e) {
-    console.warn('Nostr signaling unavailable:', e.message)
-  }
+      nostrRoom = trysteroNostr.joinRoom(config, topic)
+      const [send, onMessage] = nostrRoom.makeAction('msg')
+      nostrSend = send
+      onMessage(onPeerMessage)
 
-  try {
-    const trysteroTorrent = await import('@trystero-p2p/torrent')
-    const config = { appId: APP_ID, rtcConfig }
-    if (customTorrentTrackers.length > 0) {
-      config.relayConfig = { urls: customTorrentTrackers }
+      nostrRoom.onPeerJoin(peerId => {
+        if (!connectedPeers.has(peerId)) {
+          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'nostr' })
+          if (onPeerJoinCb) onPeerJoinCb(peerId)
+        }
+      })
+      nostrRoom.onPeerLeave(peerId => {
+        connectedPeers.delete(peerId)
+        if (onPeerLeaveCb) onPeerLeaveCb(peerId)
+      })
+      return true
+    } catch (e) {
+      console.warn('Nostr signaling unavailable:', e?.message || e)
+      return false
     }
-    torrentRoom = trysteroTorrent.joinRoom(config, topic)
-    const [send, onMessage] = torrentRoom.makeAction('msg')
-    torrentSend = send
-    onMessage(onPeerMessage)
+  })()
 
-    torrentRoom.onPeerJoin(peerId => {
-      if (!connectedPeers.has(peerId)) {
-        connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
-        if (onPeerJoinCb) onPeerJoinCb(peerId)
+  // Parallel Torrent join
+  const torrentPromise = (async () => {
+    try {
+      const trysteroTorrent = await import('@trystero-p2p/torrent')
+      const config = { appId: APP_ID, rtcConfig }
+      if (customTorrentTrackers.length > 0) {
+        config.relayConfig = { urls: customTorrentTrackers }
       }
-    })
-    torrentRoom.onPeerLeave(peerId => {
-      connectedPeers.delete(peerId)
-      if (onPeerLeaveCb) onPeerLeaveCb(peerId)
-    })
-  } catch (e) {
-    console.warn('Torrent signaling unavailable:', e.message)
-  }
+      torrentRoom = trysteroTorrent.joinRoom(config, topic)
+      const [send, onMessage] = torrentRoom.makeAction('msg')
+      torrentSend = send
+      onMessage(onPeerMessage)
 
-  if (!nostrSend && !torrentSend) {
+      torrentRoom.onPeerJoin(peerId => {
+        if (!connectedPeers.has(peerId)) {
+          connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
+          if (onPeerJoinCb) onPeerJoinCb(peerId)
+        }
+      })
+      torrentRoom.onPeerLeave(peerId => {
+        connectedPeers.delete(peerId)
+        if (onPeerLeaveCb) onPeerLeaveCb(peerId)
+      })
+      return true
+    } catch (e) {
+      console.warn('Torrent signaling unavailable:', e?.message || e)
+      return false
+    }
+  })()
+
+  const [nostrOk, torrentOk] = await Promise.all([nostrPromise, torrentPromise])
+
+  if (!nostrOk && !torrentOk) {
     throw new Error('No signaling available - check network settings')
   }
 
@@ -227,12 +259,13 @@ export async function leaveRoom() {
   onPeerMessageCb = null
   onPeerJoinCb = null
   onPeerLeaveCb = null
+  onReconnectCb = null
   if (nostrRoom) {
-    try { nostrRoom.leave() } catch {}
+    try { nostrRoom.leave() } catch (e) { console.warn('Nostr leave error:', e?.message) }
     nostrRoom = null
   }
   if (torrentRoom) {
-    try { torrentRoom.leave() } catch {}
+    try { torrentRoom.leave() } catch (e) { console.warn('Torrent leave error:', e?.message) }
     torrentRoom = null
   }
   nostrSend = null
@@ -290,8 +323,8 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
   }
   relayConnectionState = state
   initRelayQueue(
-    (payload) => { if (relayWs && relayWs.readyState === WebSocket.OPEN) relayWs.send(payload) },
-    () => relayWs && relayWs.readyState === WebSocket.OPEN
+    (payload) => { if (activeRelay && activeRelay.readyState === WebSocket.OPEN) activeRelay.send(payload) },
+    () => activeRelay && activeRelay.readyState === WebSocket.OPEN
   )
 
   return new Promise((resolve, reject) => {
@@ -324,7 +357,7 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
         if (data.type === 'auth_ok') {
           state.authenticated = true
           ws.send(JSON.stringify({ type: 'subscribe', roomId: state.roomCode }))
-          relayWs = ws
+          activeRelay = ws
           relayReconnectAttempts = 0
           flushRelayQueue()
           if (!settled) { settled = true; resolve(ws) }
@@ -349,7 +382,7 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
       ws.onopen = () => {}
       ws.onerror = () => { if (!settled) { settled = true; reject(new Error('Relay connection failed')) } }
       ws.onclose = () => {
-        if (relayWs === ws) relayWs = null
+        if (activeRelay === ws) activeRelay = null
         if (state.authenticated && relayConnectionState === state) {
           scheduleRelayReconnect()
         }
@@ -379,13 +412,13 @@ export function disconnectRelay() {
   if (relayReconnectTimer) { clearTimeout(relayReconnectTimer); relayReconnectTimer = null }
   relayReconnectAttempts = 0
   clearRelayQueue()
-  if (relayWs) { relayWs.close(); relayWs = null }
+  if (activeRelay) { activeRelay.close(); activeRelay = null }
 }
 
 export function sendToRelay(data) {
   const payload = JSON.stringify({ type: 'message', message: data })
-  if (relayWs && relayWs.readyState === WebSocket.OPEN) {
-    relayWs.send(payload)
+  if (activeRelay && activeRelay.readyState === WebSocket.OPEN) {
+    activeRelay.send(payload)
   } else {
     enqueueRelay(payload)
   }
@@ -393,8 +426,8 @@ export function sendToRelay(data) {
 
 export function sendToRelayRaw(data) {
   const payload = JSON.stringify(data)
-  if (relayWs && relayWs.readyState === WebSocket.OPEN) {
-    relayWs.send(payload)
+  if (activeRelay && activeRelay.readyState === WebSocket.OPEN) {
+    activeRelay.send(payload)
   } else {
     enqueueRelay(payload)
   }
@@ -402,8 +435,8 @@ export function sendToRelayRaw(data) {
 
 export function requestRelaySync(roomCode, sinceTs) {
   const payload = JSON.stringify({ type: 'sync_request', roomId: roomCode, since: sinceTs })
-  if (relayWs && relayWs.readyState === WebSocket.OPEN) {
-    relayWs.send(payload)
+  if (activeRelay && activeRelay.readyState === WebSocket.OPEN) {
+    activeRelay.send(payload)
   } else {
     enqueueRelay(payload)
   }
