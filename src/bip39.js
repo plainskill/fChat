@@ -46,5 +46,11 @@ export async function validateMnemonic(words) {
 }
 
 export function wordsFromInput(text) {
-  return text.trim().split(/[\s,]+/).filter(w => w.length > 0).map(w => w.toLowerCase())
+  if (!text) return []
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z\s,]+/g, '')
+    .split(/[\s,]+/)
+    .filter(w => w.length > 0)
 }

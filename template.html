@@ -6,7 +6,7 @@
 <title>fChat</title>
 <meta name="description" content="Decentralized chat with democratic governance">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; connect-src *; img-src 'self' data: https://i.ibb.co https://dlvr.sh https://0x0.st; script-src 'self' https://esm.sh 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; connect-src *; img-src 'self' data: https:; script-src 'self' https://esm.sh 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin="anonymous">
@@ -676,6 +676,47 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
           </div>
         </div>
         <div class="settings-section" style="--i:2">
+          <h3><span class="section-icon">🔐</span> Secret Phrase</h3>
+          <p class="hint" id="secretcode-status-text">Checking…</p>
+          <div style="margin-top:8px">
+            <div id="secretcode-enabled-ui" style="display:none">
+              <p class="hint" style="color:var(--success)">✅ Protected with a secret phrase</p>
+              <div class="btn-row" style="margin-top:6px;gap:6px">
+                <button id="btn-change-secretcode" class="btn btn-secondary btn-sm">Change</button>
+                <button id="btn-disable-secretcode" class="btn btn-ghost btn-sm">Remove</button>
+              </div>
+              <div id="secretcode-change-form" style="display:none;margin-top:10px;padding:10px;background:var(--surface-2);border-radius:var(--radius);border:1px solid var(--border)">
+                <input type="password" id="input-old-secretcode" class="input" placeholder="Current secret phrase…" maxlength="128" autocomplete="off">
+                <input type="password" id="input-new-secretcode" class="input" placeholder="New secret phrase…" maxlength="128" autocomplete="off" style="margin-top:6px">
+                <input type="password" id="input-new-secretcode-confirm" class="input" placeholder="Confirm new secret phrase…" maxlength="128" autocomplete="off" style="margin-top:6px">
+                <p id="change-secretcode-error" class="hint overlay-error"></p>
+                <div class="btn-row" style="margin-top:8px;gap:6px">
+                  <button id="btn-change-secretcode-confirm" class="btn btn-primary btn-sm">Save</button>
+                  <button id="btn-change-secretcode-cancel" class="btn btn-ghost btn-sm">Cancel</button>
+                </div>
+              </div>
+              <div id="secretcode-disable-form" style="display:none;margin-top:10px;padding:10px;background:var(--danger-bg);border-radius:var(--radius);border:1px solid var(--danger-muted)">
+                <p class="hint" style="color:var(--danger)">⚠️ Removing the secret phrase means your data is protected only by your device storage.</p>
+                <input type="password" id="input-disable-secretcode" class="input" placeholder="Enter secret phrase to confirm…" maxlength="128" autocomplete="off" style="margin-top:6px">
+                <p id="disable-secretcode-error" class="hint overlay-error"></p>
+                <div class="btn-row" style="margin-top:8px;gap:6px">
+                  <button id="btn-disable-secretcode-confirm" class="btn btn-danger btn-sm">Remove Protection</button>
+                  <button id="btn-disable-secretcode-cancel" class="btn btn-ghost btn-sm">Cancel</button>
+                </div>
+              </div>
+            </div>
+            <div id="secretcode-disabled-ui" style="display:none">
+              <p class="hint" style="color:var(--text-muted)">⚪ Not protected — data encrypted with recovery phrase</p>
+              <div class="input-row" style="margin-top:8px">
+                <input type="password" id="input-enable-secretcode" class="input" placeholder="New secret phrase…" maxlength="128" autocomplete="off">
+                <button id="btn-enable-secretcode" class="btn btn-primary btn-sm">Enable</button>
+              </div>
+              <input type="password" id="input-enable-secretcode-confirm" class="input" placeholder="Confirm secret phrase…" maxlength="128" autocomplete="off" style="margin-top:6px">
+              <p id="enable-secretcode-error" class="hint overlay-error"></p>
+            </div>
+          </div>
+        </div>
+        <div class="settings-section" style="--i:2">
           <h3><span class="section-icon">✨</span> Appearance</h3>
           <div class="form-group">
             <label>Theme</label>
@@ -809,6 +850,18 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
     <label for="input-username">What should we call you?</label>
     <input type="text" id="input-username" class="input" placeholder="Your name" maxlength="32" autocomplete="off" autofocus>
   </div>
+  <div class="form-group">
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+      <input type="checkbox" id="cb-enable-secretcode">
+      <span>Protect with a secret phrase (recommended)</span>
+    </label>
+    <p class="hint">Enter this phrase on each login to decrypt your data. If lost, your data is unrecoverable.</p>
+    <div id="welcome-secretcode-group" style="display:none;margin-top:8px">
+      <input type="password" id="input-secretcode" class="input" placeholder="Enter a secret phrase…" maxlength="128" autocomplete="off">
+      <input type="password" id="input-secretcode-confirm" class="input" placeholder="Confirm secret phrase…" maxlength="128" autocomplete="off" style="margin-top:6px">
+      <p id="secretcode-error" class="hint overlay-error"></p>
+    </div>
+  </div>
   <button id="btn-get-started" class="btn btn-primary btn-block" disabled>Get Started</button>
   <p class="divider-text">or</p>
   <button id="btn-show-import" class="btn btn-ghost btn-block">Already have an identity?</button>
@@ -830,10 +883,30 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
   <p class="hint">Type your 12-word recovery phrase below.</p>
   <div id="import-words" class="import-grid"></div>
   <div id="import-error" class="hint overlay-error"></div>
+  <div class="form-group" style="margin-top:12px">
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+      <input type="checkbox" id="cb-import-secretcode">
+      <span>I used a secret phrase</span>
+    </label>
+    <div id="import-secretcode-group" style="display:none;margin-top:8px">
+      <input type="password" id="input-import-secretcode" class="input" placeholder="Enter your secret phrase…" maxlength="128" autocomplete="off">
+    </div>
+  </div>
   <div class="btn-row overlay-header-row">
     <button id="btn-back-welcome" class="btn btn-ghost">Back</button>
     <button id="btn-restore" class="btn btn-primary">Restore Identity</button>
   </div>
+</div>
+
+<div id="overlay-secretcode" class="overlay-view" role="dialog" aria-modal="true" aria-label="Enter secret phrase">
+  <h2 class="overlay-header">Enter Secret Phrase</h2>
+  <p class="hint">This identity is protected. Enter the secret phrase you set when you created it.</p>
+  <div class="form-group">
+    <input type="password" id="input-unlock-secretcode" class="input" placeholder="Secret phrase…" autocomplete="off" autofocus>
+  </div>
+  <p id="unlock-error" class="hint overlay-error"></p>
+  <button id="btn-unlock" class="btn btn-primary btn-block">Unlock</button>
+  <button id="btn-unlock-clear" class="btn btn-ghost btn-block" style="margin-top:8px">Clear data &amp; start over</button>
 </div>
 
 <div id="modal-export" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="modal-export-title">

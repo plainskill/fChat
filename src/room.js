@@ -1,7 +1,10 @@
 import { sha256, secureRandomBytes } from './utils.js'
 import { sign as cryptoSign, getPrivateKey, getIdentity } from './identity.js'
+import { uint8ToBase64 } from './crypto.js'
 import { saveMessage, getMessages, saveConfig, getConfig, saveMessages } from './storage.js'
 import { getRoomKey, encryptMessage } from './e2ee.js'
+
+const encoder = new TextEncoder()
 
 const IMMUTABLE_FIELDS = new Set(['creator'])
 
@@ -58,6 +61,15 @@ function checkRateLimit(config) {
   if (recentMessages.length >= limit.count) throw new Error('Rate limit exceeded. Slow down.')
 }
 
+// Build a structured message ID using length-prefixed concatenation
+// This prevents length-extension style collisions from simple string concat.
+export async function computeMessageId(lastId, author, ts, input) {
+  const parts = [lastId, author, String(ts), input]
+  const lengths = parts.map(p => p.length)
+  const combined = lengths.join('/') + ':' + parts.join('')
+  return sha256(combined)
+}
+
 export async function createChatMessage(roomCode, text) {
   const identity = getIdentity()
   if (!identity) throw new Error('No identity')
@@ -77,8 +89,8 @@ export async function createChatMessage(roomCode, text) {
     const roomKey = await getRoomKey(roomCode)
     if (roomKey) {
       const { ciphertext, iv } = await encryptMessage(roomKey.key, text, roomCode)
-      const ctB64 = btoa(String.fromCharCode(...ciphertext))
-      const ivB64 = btoa(String.fromCharCode(...iv))
+      const ctB64 = uint8ToBase64(ciphertext)
+      const ivB64 = uint8ToBase64(iv)
       content = { ciphertext: ctB64, iv: ivB64, encrypted: true, keyVersion: roomKey.version }
       idInput = ctB64
     } else {
@@ -100,7 +112,7 @@ export async function createChatMessage(roomCode, text) {
     sig: ''
   }
 
-  msg.id = await sha256(lastId + identity.pubkey + ts + idInput)
+  msg.id = await computeMessageId(lastId, identity.pubkey, ts, idInput)
   msg.sig = await signMessage(msg)
   setLastMessageId(roomCode, msg.id)
   registerMessageId(roomCode, msg.id)
@@ -171,6 +183,10 @@ export async function updateConfig(roomCode, changes, _authSource) {
   const config = await getConfig(roomCode) || getDefaultConfig()
   for (const [key, value] of Object.entries(changes)) {
     if (IMMUTABLE_FIELDS.has(key)) continue
+    if (!CONFIG_MERGE_WHITELIST.has(key)) {
+      console.warn('Attempted to set unwhitelisted config key:', key)
+      continue
+    }
     if (value !== undefined && value !== null && value !== '') {
       config[key] = value
     }

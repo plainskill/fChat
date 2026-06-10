@@ -20,8 +20,8 @@ func TestGenerateNonce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateNonce() error: %v", err)
 	}
-	if len(n1) != 64 {
-		t.Errorf("nonce length = %d, want 64", len(n1))
+	if len(n1) != 128 {
+		t.Errorf("nonce length = %d, want 128", len(n1))
 	}
 	if n1 == n2 {
 		t.Error("two nonces should not be equal")

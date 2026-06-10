@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -17,7 +18,7 @@ const (
 	pongWait       = 60 * time.Second
 	pingPeriod     = (pongWait * 9) / 10
 	maxMessageSize = 1 << 20
-	sendBufSize    = 256
+	sendBufSize    = 1024
 	authTimeout    = 30 * time.Second
 )
 
@@ -44,9 +45,10 @@ func NewWebSocketHandler(hub *Hub, allowedOrigins []string, trustedProxies int) 
 	return &WebSocketHandler{
 		hub: hub,
 		upgrader: websocket.Upgrader{
-			ReadBufferSize:  1024,
-			WriteBufferSize: 1024,
-			CheckOrigin:     checkOrigin,
+			ReadBufferSize:   16384,
+			WriteBufferSize:  16384,
+			CheckOrigin:      checkOrigin,
+			EnableCompression: true,
 		},
 		trustedProxies: trustedProxies,
 	}
@@ -85,6 +87,7 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send:          make(chan []byte, sendBufSize),
 		nonce:         nonce,
 		rateLimiter:   NewRateLimiter(h.hub.msgRate, h.hub.msgBurst),
+		syncLimiter:   NewRateLimiter(0.2, 3), // max 3 sync requests per 15 seconds, per client
 		authenticated: false,
 	}
 
@@ -118,18 +121,25 @@ type Client struct {
 	conn          *websocket.Conn
 	send          chan []byte
 	closeOnce     sync.Once
+	closed        atomic.Bool
 	nonce         string
 	pubkey        string
 	username      string
 	roomID        string
 	authenticated bool
 	rateLimiter   *RateLimiter
+	syncLimiter   *RateLimiter
 }
 
 func (c *Client) closeSend() {
 	c.closeOnce.Do(func() {
+		c.closed.Store(true)
 		close(c.send)
 	})
+}
+
+func (c *Client) isClosed() bool {
+	return c.closed.Load()
 }
 
 func (c *Client) readPump() {
@@ -180,9 +190,13 @@ func (c *Client) writePump() {
 				return
 			}
 			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				log.Printf("write error: %v", err)
 				return
 			}
 		case <-ticker.C:
+			if c.isClosed() {
+				return
+			}
 			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return

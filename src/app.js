@@ -1,13 +1,14 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
 import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, updateReadRails, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey, getPingEnabled, setPingEnabled } from './identity.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey, getPingEnabled, setPingEnabled, changeSecretcode, disableSecretcode, enableSecretcode } from './identity.js'
+import { isSecretcodeEnabled } from './storage.js'
 import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
-import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, relayWs } from './network.js'
+import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, activeRelay } from './network.js'
 import * as peerGuard from './peerGuard.js'
-import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
+import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, getMessagesSince, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash, computeMessageId } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
-import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview } from './storage.js'
+import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview, getMessages } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 import { getRoomKey, initRoomKey, rotateRoomKey, importRoomKey, removeRoomKey, clearRoomKeyCache, getOrInitKEMKeyPair, getKEMPublicKeySync, storePeerKEMPublicKey, getPeerKEMPublicKey, clearPeerKEMData, deletePeerKEMPublicKey, getAllPeerKEMPublicKeys, encapsulateRoomKey, decapsulateRoomKey, serializeKeyBundle, deserializeKeyBundle, serializeKEMPublicKey, deserializeKEMPublicKey, decryptMessage, clearAllE2EEData } from './e2ee.js'
 
@@ -15,6 +16,7 @@ let currentRoomCode = null
 let currentRoomConfig = null
 let pendingMnemonic = null
 let pendingUsername = ''
+let pendingIdentityStub = null
 let proposalSpeed = 'standard'
 let markdownReady = false
 let markedFn = null
@@ -41,6 +43,11 @@ let configConsensusTimer = null
 let configRetryTimer = null
 let memberExpiryTimer = null
 const MAX_SYNC_MESSAGES = 500
+const MAX_KNOWN_PEERS = 500
+const MAX_SEEN_MESSAGE_IDS = 10000
+
+// Periodic cleanup to cap unbounded memory growth
+setInterval(() => { forgetPeers() }, 30000)
 
 function isBanned(banList, pubkey) {
   return banList.some(b => {
@@ -58,6 +65,30 @@ function isMuted(mutedList, pubkey) {
     if (typeof b === 'object' && b.expires !== null && b.expires !== undefined) return b.expires > Date.now()
     return true
   })
+}
+
+function forgetPeers() {
+  if (knownPeers.size > MAX_KNOWN_PEERS) {
+    let toDelete = knownPeers.size - MAX_KNOWN_PEERS
+    for (const key of knownPeers.keys()) {
+      knownPeers.delete(key)
+      if (--toDelete <= 0) break
+    }
+  }
+  if (peerPubkeys.size > MAX_KNOWN_PEERS) {
+    let toDelete = peerPubkeys.size - MAX_KNOWN_PEERS
+    for (const key of peerPubkeys.keys()) {
+      peerPubkeys.delete(key)
+      if (--toDelete <= 0) break
+    }
+  }
+  if (seenMessageIds.size > MAX_SEEN_MESSAGE_IDS) {
+    let toDelete = seenMessageIds.size - MAX_SEEN_MESSAGE_IDS
+    for (const key of seenMessageIds) {
+      seenMessageIds.delete(key)
+      if (--toDelete <= 0) break
+    }
+  }
 }
 
 let exportScope = 'light'
@@ -263,9 +294,9 @@ function resizeImageAggressive(file) {
 }
 
 function getRelayUploadUrl() {
-  if (!relayWs || relayWs.readyState !== WebSocket.OPEN) return null
+  if (!activeRelay || activeRelay.readyState !== WebSocket.OPEN) return null
   try {
-    const url = new URL(relayWs.url)
+    const url = new URL(activeRelay.url)
     return url.origin + '/upload'
   } catch {
     return null
@@ -273,9 +304,9 @@ function getRelayUploadUrl() {
 }
 
 function getRelayUploadUsageKey() {
-  if (!relayWs || relayWs.readyState !== WebSocket.OPEN) return ''
+  if (!activeRelay || activeRelay.readyState !== WebSocket.OPEN) return ''
   try {
-    const wsOrigin = new URL(relayWs.url).origin
+    const wsOrigin = new URL(activeRelay.url).origin
     const relays = getRelays(currentRoomCode)
     for (const url of relays) {
       try {
@@ -565,6 +596,13 @@ async function boot() {
 
   const identity = await loadIdentity()
   if (identity) {
+    if (identity._needsSecretcode) {
+      pendingIdentityStub = identity
+      showOverlay('secretcode')
+      dismissBootLoader()
+      wireEvents()
+      return
+    }
     await syncRoomsFromIndexedDB()
     renderSidebar(identity, getRooms())
     showView('room')
@@ -869,7 +907,21 @@ async function enterRoom(code) {
   updateApprovalOverlay()
 
   try {
-    await joinRoom(currentRoomCode, topic, handlePeerMessage, handlePeerJoin, handlePeerLeave)
+    await joinRoom(currentRoomCode, topic, handlePeerMessage, handlePeerJoin, handlePeerLeave, async (code) => {
+      if (!code || code !== currentRoomCode) return
+      p2pConnected = false
+      updateApprovalOverlay()
+      const relays = getRelays(currentRoomCode)
+      for (const url of relays) {
+        try {
+          await connectRelay(url, currentRoomCode, handleRelayMessage, getIdentity, identitySign, getRelayUsageKey(url))
+          toast('Relay reconnected')
+          requestRelaySync(currentRoomCode, 0)
+        } catch (e) {
+          console.warn('Relay reconnect failed:', url, e?.message || e)
+        }
+      }
+    })
     p2pConnected = true
     updateApprovalOverlay()
     if (wasApproved) toast('Connected to room', 'success')
@@ -919,7 +971,7 @@ async function admitPeer(peerId, pubkey, username) {
   const displayName = username ? `${username} (${shortKey})` : shortKey
   refreshRoomStatus()
 
-  const msgs = await loadMessages(currentRoomCode)
+  const msgs = await getMessages(currentRoomCode, 0, MAX_SYNC_MESSAGES)
   const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
   const configToSend = currentRoomConfig || await loadConfig(currentRoomCode) || getDefaultConfig()
   const roomData = getRooms().find(r => r.code === currentRoomCode)
@@ -1059,7 +1111,11 @@ async function isValidIncomingMessage(msg, skipPrevCheck) {
     if (msg.ts && !peerGuard.validateTimestamp(msg.ts)) return false
     if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
     const idInput = msg.content.encrypted ? msg.content.ciphertext : (msg.content.text || '')
-    const expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
+    let expectedId = await computeMessageId(msg.prev, msg.author, msg.ts, idInput)
+    if (msg.id !== expectedId) {
+      // Backward compatibility: try old simple concat hash format
+      expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
+    }
     if (msg.id !== expectedId) return false
     const msgData = JSON.stringify({ type: msg.type, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
     return verifySignature(msg.author, msg.sig, msgData)
@@ -1516,6 +1572,32 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (!isApproved) return
+
+  if (data.type === 'sync_request') {
+    const senderPubkey = peerPubkeys.get(peerId)
+    if (!senderPubkey) return
+    const allowList = currentRoomConfig?.allow_list || []
+    if (!allowList.includes(senderPubkey) && senderPubkey !== currentRoomConfig?.creator) return
+    const since = typeof data.since === 'number' ? data.since : 0
+    try {
+      const msgs = await getMessagesSince(currentRoomCode, since + 1)
+      const afterMsgs = msgs.slice(0, MAX_SYNC_MESSAGES)
+      if (afterMsgs.length > 0) {
+        const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
+        sendToPeer(peerId, {
+          type: 'sync',
+          roomCode: currentRoomCode,
+          messages: afterMsgs,
+          proposals: activeProposals,
+          config: currentRoomConfig,
+          config_version: currentRoomConfig?.config_version || 0
+        })
+      }
+    } catch (e) {
+      console.warn('Failed to handle sync_request:', e)
+    }
+    return
+  }
 
   if (data.type === 'config_request') {
     const requesterPubkey = peerPubkeys.get(peerId)
@@ -2333,8 +2415,25 @@ async function wireEvents() {
 
   getStartedBtn?.addEventListener('click', async () => {
     pendingUsername = usernameInput.value.trim()
+    const secretcodeCb = $('#cb-enable-secretcode')
+    const secretcodeInput = $('#input-secretcode')
+    const secretcodeConfirmInput = $('#input-secretcode-confirm')
+    let secretcode = null
+    if (secretcodeCb?.checked) {
+      const sc = secretcodeInput?.value || ''
+      const scConfirm = secretcodeConfirmInput?.value || ''
+      if (sc.length < 4) {
+        toast('Secret phrase must be at least 4 characters', 'error')
+        return
+      }
+      if (sc !== scConfirm) {
+        toast('Secret phrases do not match', 'error')
+        return
+      }
+      secretcode = sc
+    }
     try {
-      const identity = await createIdentity(pendingUsername)
+      const identity = await createIdentity(pendingUsername, secretcode)
       pendingMnemonic = identity.mnemonic
       renderRecoveryPhrase(pendingMnemonic)
       showOverlay('recovery')
@@ -2377,8 +2476,14 @@ async function wireEvents() {
       toast('Invalid recovery phrase — check your words', 'error')
       return
     }
+    const importSecretcodeCb = $('#cb-import-secretcode')
+    const importSecretcodeInput = $('#input-import-secretcode')
+    let secretcode = null
+    if (importSecretcodeCb?.checked && importSecretcodeInput?.value) {
+      secretcode = importSecretcodeInput.value
+    }
     try {
-      await restoreIdentity(words)
+      await restoreIdentity(words, secretcode)
       toast('Identity restored!', 'success')
       showHome()
     } catch (e) {
@@ -2398,6 +2503,132 @@ async function wireEvents() {
   $('#btn-copy-phrase')?.addEventListener('click', () => {
     if (pendingMnemonic) {
       navigator.clipboard.writeText(pendingMnemonic.join(' ')).then(() => toast('Copied!', 'success')).catch(() => toast('Failed to copy', 'error'))
+    }
+  })
+
+  // --- Secretcode toggle on welcome screen ---
+  $('#cb-enable-secretcode')?.addEventListener('change', (e) => {
+    const group = $('#welcome-secretcode-group')
+    if (group) group.style.display = e.target.checked ? 'block' : 'none'
+  })
+
+  // --- Secretcode toggle on import screen ---
+  $('#cb-import-secretcode')?.addEventListener('change', (e) => {
+    const group = $('#import-secretcode-group')
+    if (group) group.style.display = e.target.checked ? 'block' : 'none'
+  })
+
+  // --- Unlock overlay (for returning users with secretcode) ---
+  $('#btn-unlock')?.addEventListener('click', async () => {
+    const input = $('#input-unlock-secretcode')
+    const errEl = $('#unlock-error')
+    const secretcode = input?.value || ''
+    if (!secretcode) {
+      if (errEl) { errEl.textContent = 'Enter your secret phrase'; errEl.style.display = 'block' }
+      return
+    }
+    try {
+      const identity = await loadIdentity(secretcode)
+      if (!identity || identity._needsSecretcode) {
+        if (errEl) { errEl.textContent = 'Incorrect secret phrase'; errEl.style.display = 'block' }
+        return
+      }
+      pendingIdentityStub = null
+      await syncRoomsFromIndexedDB()
+      renderSidebar(identity, getRooms())
+      showView('room')
+      showOverlay(null)
+      showEmptyState(true)
+    } catch (e) {
+      if (errEl) { errEl.textContent = 'Decryption failed'; errEl.style.display = 'block' }
+    }
+  })
+
+  $('#btn-unlock-clear')?.addEventListener('click', async () => {
+    if (await confirm('This will delete all your data. Continue?')) {
+      await clearAllData()
+      showOverlay('welcome')
+    }
+  })
+
+  // --- Secretcode settings ---
+  $('#btn-enable-secretcode')?.addEventListener('click', async () => {
+    const input = $('#input-enable-secretcode')
+    const confirmInput = $('#input-enable-secretcode-confirm')
+    const errEl = $('#enable-secretcode-error')
+    const sc = input?.value || ''
+    const scConfirm = confirmInput?.value || ''
+    if (sc.length < 4) {
+      if (errEl) { errEl.textContent = 'Secret phrase must be at least 4 characters'; errEl.style.display = 'block' }
+      return
+    }
+    if (sc !== scConfirm) {
+      if (errEl) { errEl.textContent = 'Secret phrases do not match'; errEl.style.display = 'block' }
+      return
+    }
+    try {
+      await enableSecretcode(sc)
+      toast('Secret phrase enabled!', 'success')
+      updateSecretcodeSettingsUI()
+    } catch (e) {
+      toast('Failed: ' + e.message, 'error')
+    }
+  })
+
+  $('#btn-change-secretcode')?.addEventListener('click', () => {
+    const form = $('#secretcode-change-form')
+    if (form) form.style.display = 'block'
+  })
+  $('#btn-change-secretcode-cancel')?.addEventListener('click', () => {
+    const form = $('#secretcode-change-form')
+    if (form) form.style.display = 'none'
+  })
+  $('#btn-change-secretcode-confirm')?.addEventListener('click', async () => {
+    const oldInput = $('#input-old-secretcode')
+    const newInput = $('#input-new-secretcode')
+    const confirmInput = $('#input-new-secretcode-confirm')
+    const errEl = $('#change-secretcode-error')
+    const oldSc = oldInput?.value || ''
+    const newSc = newInput?.value || ''
+    const newScConfirm = confirmInput?.value || ''
+    if (newSc.length < 4) {
+      if (errEl) { errEl.textContent = 'New phrase must be at least 4 characters'; errEl.style.display = 'block' }
+      return
+    }
+    if (newSc !== newScConfirm) {
+      if (errEl) { errEl.textContent = 'New phrases do not match'; errEl.style.display = 'block' }
+      return
+    }
+    try {
+      await changeSecretcode(oldSc, newSc)
+      toast('Secret phrase changed!', 'success')
+      const form = $('#secretcode-change-form')
+      if (form) form.style.display = 'none'
+    } catch (e) {
+      if (errEl) { errEl.textContent = e.message; errEl.style.display = 'block' }
+    }
+  })
+
+  $('#btn-disable-secretcode')?.addEventListener('click', () => {
+    const form = $('#secretcode-disable-form')
+    if (form) form.style.display = 'block'
+  })
+  $('#btn-disable-secretcode-cancel')?.addEventListener('click', () => {
+    const form = $('#secretcode-disable-form')
+    if (form) form.style.display = 'none'
+  })
+  $('#btn-disable-secretcode-confirm')?.addEventListener('click', async () => {
+    const input = $('#input-disable-secretcode')
+    const errEl = $('#disable-secretcode-error')
+    const sc = input?.value || ''
+    try {
+      await disableSecretcode(sc)
+      toast('Secret phrase removed', 'success')
+      const form = $('#secretcode-disable-form')
+      if (form) form.style.display = 'none'
+      updateSecretcodeSettingsUI()
+    } catch (e) {
+      if (errEl) { errEl.textContent = e.message; errEl.style.display = 'block' }
     }
   })
 
@@ -3123,6 +3354,22 @@ on('[data-remove-p2p]', 'click', (e, el) => {
   
   $('#btn-p2p-cancel')?.addEventListener('click', () => hideModal('p2p-manage'))
   
+  function updateSecretcodeSettingsUI() {
+    const enabled = isSecretcodeEnabled()
+    const enabledUi = $('#secretcode-enabled-ui')
+    const disabledUi = $('#secretcode-disabled-ui')
+    const statusText = $('#secretcode-status-text')
+    if (enabled) {
+      if (enabledUi) enabledUi.style.display = 'block'
+      if (disabledUi) disabledUi.style.display = 'none'
+      if (statusText) statusText.textContent = 'Identity is protected with a secret phrase'
+    } else {
+      if (enabledUi) enabledUi.style.display = 'none'
+      if (disabledUi) disabledUi.style.display = 'block'
+      if (statusText) statusText.textContent = 'Identity is not protected with a secret phrase'
+    }
+  }
+
   function openSettings() {
     const identity = getIdentity()
     if (identity) {
@@ -3134,6 +3381,7 @@ on('[data-remove-p2p]', 'click', (e, el) => {
     renderSettingsRecovery([], false)
     renderP2PToggles()
     renderAccentPicker(getAccentColor())
+    updateSecretcodeSettingsUI()
     showView('settings')
     showEmptyState(false)
     closeMobileSidebar()

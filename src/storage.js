@@ -1,5 +1,5 @@
 const DB_NAME_PREFIX = 'fchat_'
-const DB_VERSION = 3
+const DB_VERSION = 4
 const IDENTITY_DB = 'fchat_identity_store'
 const IDENTITY_STORE = 'keystore'
 
@@ -37,6 +37,11 @@ function openDB(roomCode) {
           db.createObjectStore('read_receipts', { keyPath: 'reader' })
         }
       }
+      if (oldVersion < 4) {
+        // v4: storage key derivation from mnemonic/secretcode
+        // Existing records are plaintext (pre-v4) and will work as-is
+        // since getIdentityEncryptionKey falls back to legacy random key
+      }
     }
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
@@ -46,6 +51,79 @@ function openDB(roomCode) {
 function tx(db, stores, mode) {
   const t = db.transaction(stores, mode)
   return stores.map(s => t.objectStore(s))
+}
+
+// --- Storage key management ---
+
+let _storageKey = null  // Cached in memory (never persisted)
+
+export function setStorageKey(key) {
+  _storageKey = key
+}
+
+export function hasStorageKey() {
+  return !!_storageKey
+}
+
+export function getStorageKey() {
+  return _storageKey
+}
+
+// --- Secretcode state (stored in localStorage) ---
+
+export function isSecretcodeEnabled() {
+  try { return localStorage.getItem('fchat_secretcode_enabled') === 'true' } catch { return false }
+}
+
+export function setSecretcodeEnabled(enabled) {
+  try { localStorage.setItem('fchat_secretcode_enabled', enabled ? 'true' : 'false') } catch {}
+}
+
+export function getSecretcodeSalt() {
+  try {
+    const s = localStorage.getItem('fchat_secretcode_salt')
+    if (s) return base64ToUint8(s)
+  } catch {}
+  return null
+}
+
+export function setSecretcodeSalt(salt) {
+  try { localStorage.setItem('fchat_secretcode_salt', uint8ToBase64(salt)) } catch {}
+}
+
+export function clearSecretcodeState() {
+  try {
+    localStorage.removeItem('fchat_secretcode_enabled')
+    localStorage.removeItem('fchat_secretcode_salt')
+  } catch {}
+}
+
+// Derive a storage key from secretcode + optional mnemonic
+export async function deriveStorageKey(secretcode, mnemonic) {
+  const { deriveStorageKeyFromMnemonic, deriveKeyFromPassword } = await import('./crypto.js')
+  if (!secretcode) {
+    if (!mnemonic) throw new Error('No secretcode or mnemonic available to derive key')
+    return deriveStorageKeyFromMnemonic(mnemonic)
+  }
+  const salt = getSecretcodeSalt() || crypto.getRandomValues(new Uint8Array(16))
+  if (!getSecretcodeSalt()) setSecretcodeSalt(salt)
+  const composite = secretcode + (mnemonic ? mnemonic.join(' ') : '')
+  return deriveKeyFromPassword(composite, salt, 600000)
+}
+
+// --- Base64 helpers (re-exported from crypto for non-module contexts) ---
+
+function uint8ToBase64(u8) {
+  let binary = ''
+  for (let i = 0; i < u8.length; i++) binary += String.fromCharCode(u8[i])
+  return btoa(binary)
+}
+
+function base64ToUint8(b64) {
+  const binary = atob(b64)
+  const u8 = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) u8[i] = binary.charCodeAt(i)
+  return u8
 }
 
 export async function saveMessage(roomCode, msg) {
@@ -288,6 +366,13 @@ export async function getOwnReadReceipt(roomCode, readerPubkey) {
 }
 
 export async function getIdentityEncryptionKey() {
+  // Prefer explicitly set storage key (from secretcode or mnemonic derivation)
+  if (_storageKey) return _storageKey
+  // Fall back to legacy random key stored in IndexedDB
+  return getLegacyEncryptionKey()
+}
+
+async function getLegacyEncryptionKey() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(IDENTITY_DB, 1)
     req.onupgradeneeded = (e) => {

@@ -13,7 +13,7 @@ import (
 )
 
 func GenerateNonce() (string, error) {
-	b := make([]byte, 32)
+	b := make([]byte, 64)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}

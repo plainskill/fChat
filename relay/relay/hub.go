@@ -11,9 +11,14 @@ import (
 )
 
 var usernameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+var roomIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 func isValidUsername(name string) bool {
 	return utf8.RuneCountInString(name) >= 1 && utf8.RuneCountInString(name) <= 64 && usernameRe.MatchString(name)
+}
+
+func isValidRoomID(roomID string) bool {
+	return roomIDRe.MatchString(roomID)
 }
 
 type ipRateEntry struct {
@@ -280,7 +285,7 @@ func (h *Hub) handleSubscribe(client *Client, envelope map[string]json.RawMessag
 			return
 		}
 	}
-	if roomID == "" {
+	if roomID == "" || !isValidRoomID(roomID) {
 		return
 	}
 
@@ -389,6 +394,13 @@ func (h *Hub) handleSyncRequest(client *Client, envelope map[string]json.RawMess
 	if client.roomID == "" {
 		return
 	}
+
+	if !client.syncLimiter.Allow() {
+		resp, _ := json.Marshal(map[string]string{"type": "rate_limited", "reason": "sync rate limited"})
+		h.sendToClient(client, resp)
+		return
+	}
+
 	var roomID string
 	var since float64
 	if v, ok := envelope["roomId"]; ok {

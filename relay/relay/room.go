@@ -43,9 +43,10 @@ func (r *Room) subscriberPubkeys() []string {
 
 func (r *Room) broadcastExcept(data []byte, sender *Client) {
 	r.mu.RLock()
+	// Pre-allocate target slice
 	targets := make([]*Client, 0, len(r.subscribers))
 	for c := range r.subscribers {
-		if c != sender && c.authenticated {
+		if c != sender && c.authenticated && !c.isClosed() {
 			targets = append(targets, c)
 		}
 	}
@@ -55,8 +56,11 @@ func (r *Room) broadcastExcept(data []byte, sender *Client) {
 		select {
 		case c.send <- data:
 		default:
-			r.unsubscribe(c)
+			// Channel full — evict slow client outside the lock
 			c.closeSend()
+			r.mu.Lock()
+			delete(r.subscribers, c)
+			r.mu.Unlock()
 		}
 	}
 }

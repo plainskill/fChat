@@ -1,7 +1,7 @@
-import { generateMnemonic, validateMnemonic, wordsFromInput } from './bip39.js'
-import { generateKeyPair, importFromMnemonic, importFromJWK, exportKeyJWK, getPubKeyHex, sign as cryptoSign, signatureToBase64 } from './crypto.js'
+import { generateMnemonic, validateMnemonic, wordsFromInput, mnemonicToSeed } from './bip39.js'
+import { generateKeyPair, importFromMnemonic, importFromJWK, exportKeyJWK, getPubKeyHex, sign as cryptoSign, signatureToBase64, deriveStorageKeyFromMnemonic, deriveStorageKeyFromSeed, deriveKeyFromPassword } from './crypto.js'
 import { pubKeyShort } from './utils.js'
-import { encryptForStorage, decryptFromStorage } from './storage.js'
+import { encryptForStorage, decryptFromStorage, deriveStorageKey, isSecretcodeEnabled, setSecretcodeEnabled, clearSecretcodeState, getSecretcodeSalt, setSecretcodeSalt, setStorageKey } from './storage.js'
 
 const IDENTITY_KEY = 'fchat_identity'
 const ROOMS_KEY = 'fchat_rooms'
@@ -26,7 +26,7 @@ const DEFAULT_ACCENT = '#9d8ec7'
 let currentIdentity = null
 let roomsLock = Promise.resolve()
 
-export async function createIdentity(username) {
+export async function createIdentity(username, secretcode = null) {
   const mnemonic = await generateMnemonic()
   const keyPair = await importFromMnemonic(mnemonic)
   const privateJwk = await exportKeyJWK(keyPair.privateKey)
@@ -42,21 +42,46 @@ export async function createIdentity(username) {
     created: Date.now()
   }
 
-  const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic }), 'identity')
-  const stored = {
-    username,
-    pubkey,
-    publicJwk,
-    created: identity.created,
-    _enc: Array.from(encData.ct),
-    _encIv: Array.from(encData.iv)
+  // Derive storage encryption key
+  let stored
+  if (secretcode) {
+    setSecretcodeEnabled(true)
+    const salt = getSecretcodeSalt() || crypto.getRandomValues(new Uint8Array(16))
+    if (!getSecretcodeSalt()) setSecretcodeSalt(salt)
+    const key = await deriveStorageKey(secretcode, null)
+    await setStorageKey(key)
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic }), 'identity')
+    stored = {
+      username,
+      pubkey,
+      publicJwk,
+      created: identity.created,
+      _enc: Array.from(encData.ct),
+      _encIv: Array.from(encData.iv)
+    }
+  } else {
+    setSecretcodeEnabled(false)
+    clearSecretcodeState()
+    const seed = await mnemonicToSeed(mnemonic)
+    const key = await deriveStorageKeyFromSeed(seed)
+    await setStorageKey(key)
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic }), 'identity')
+    stored = {
+      username,
+      pubkey,
+      publicJwk,
+      created: identity.created,
+      _enc: Array.from(encData.ct),
+      _encIv: Array.from(encData.iv)
+    }
   }
+
   localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
   currentIdentity = identity
   return identity
 }
 
-export async function restoreIdentity(words) {
+export async function restoreIdentity(words, secretcode = null) {
   if (!(await validateMnemonic(words))) throw new Error('Invalid recovery phrase')
 
   const keyPair = await importFromMnemonic(words)
@@ -73,26 +98,68 @@ export async function restoreIdentity(words) {
     created: Date.now()
   }
 
-  const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic: words }), 'identity')
-  const stored = {
-    username: identity.username,
-    pubkey,
-    publicJwk,
-    created: identity.created,
-    _enc: Array.from(encData.ct),
-    _encIv: Array.from(encData.iv)
+  let stored
+  if (secretcode) {
+    setSecretcodeEnabled(true)
+    const salt = getSecretcodeSalt() || crypto.getRandomValues(new Uint8Array(16))
+    if (!getSecretcodeSalt()) setSecretcodeSalt(salt)
+    const key = await deriveStorageKey(secretcode, null)
+    await setStorageKey(key)
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic: words }), 'identity')
+    stored = {
+      username: identity.username,
+      pubkey,
+      publicJwk,
+      created: identity.created,
+      _enc: Array.from(encData.ct),
+      _encIv: Array.from(encData.iv)
+    }
+  } else {
+    setSecretcodeEnabled(false)
+    clearSecretcodeState()
+    const seed = await mnemonicToSeed(words)
+    const key = await deriveStorageKeyFromSeed(seed)
+    await setStorageKey(key)
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic: words }), 'identity')
+    stored = {
+      username: identity.username,
+      pubkey,
+      publicJwk,
+      created: identity.created,
+      _enc: Array.from(encData.ct),
+      _encIv: Array.from(encData.iv)
+    }
   }
+
   localStorage.setItem(IDENTITY_KEY, JSON.stringify(stored))
   currentIdentity = identity
   return identity
 }
 
-export async function loadIdentity() {
+export async function loadIdentity(secretcode = null) {
   const raw = localStorage.getItem(IDENTITY_KEY)
   if (!raw) return null
 
   try {
     const data = JSON.parse(raw)
+    const needsSecretcode = isSecretcodeEnabled()
+
+    if (needsSecretcode && !secretcode) {
+      return { _needsSecretcode: true, pubkey: data.pubkey, username: data.username }
+    }
+
+    // Derive the storage key
+    let key
+    if (needsSecretcode) {
+      key = await deriveStorageKey(secretcode, null)
+    } else {
+      // Non-secretcode: derive from mnemonic seed
+      // We need to try legacy path first (random key in IndexedDB)
+      // then fall back to mnemonic-derived if that fails
+      key = null // will be resolved by getIdentityEncryptionKey fallback
+    }
+    if (key) await setStorageKey(key)
+
     let privateJwk = data.privateJwk
     let mnemonic = data.mnemonic
 
@@ -106,6 +173,9 @@ export async function loadIdentity() {
         mnemonic = parsed.mnemonic
       } catch (e) {
         console.warn('Failed to decrypt identity:', e)
+        if (needsSecretcode) {
+          return { _needsSecretcode: true, _invalidSecretcode: true, pubkey: data.pubkey, username: data.username }
+        }
         return null
       }
     }
@@ -116,6 +186,8 @@ export async function loadIdentity() {
     currentIdentity = { ...data, privateJwk, mnemonic, _privateKey: privateKey }
     delete currentIdentity._enc
     delete currentIdentity._encIv
+    delete currentIdentity._needsSecretcode
+    delete currentIdentity._invalidSecretcode
     return currentIdentity
   } catch (e) {
     console.error('Failed to load identity:', e)
@@ -293,6 +365,7 @@ export async function clearAllData() {
   localStorage.removeItem('fchat_theme')
   localStorage.removeItem(PING_ENABLED_KEY)
   localStorage.removeItem(CUSTOM_ACCENTS_KEY)
+  clearSecretcodeState()
   const keysToRemove = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
@@ -509,4 +582,83 @@ export function getPingEnabled() {
 }
 
 export function setPingEnabled(v) {
-  try { localStorage.setItem(PING_ENABLED_KEY, v ? 'true' : 'false') } catch {} }
+  try { localStorage.setItem(PING_ENABLED_KEY, v ? 'true' : 'false') } catch {}
+}
+
+// --- Secretcode management ---
+
+export async function enableSecretcode(secretcode) {
+  if (!currentIdentity) throw new Error('No identity')
+  if (!secretcode || secretcode.length < 4) throw new Error('Secret phrase must be at least 4 characters')
+  setSecretcodeEnabled(true)
+  const salt = getSecretcodeSalt() || crypto.getRandomValues(new Uint8Array(16))
+  if (!getSecretcodeSalt()) setSecretcodeSalt(salt)
+  const key = await deriveStorageKey(secretcode, null)
+  await setStorageKey(key)
+  // Re-encrypt identity with the new key
+  const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
+  const raw = localStorage.getItem(IDENTITY_KEY)
+  const data = raw ? JSON.parse(raw) : {}
+  data._enc = Array.from(encData.ct)
+  data._encIv = Array.from(encData.iv)
+  localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+}
+
+export async function disableSecretcode(secretcode) {
+  if (!currentIdentity) throw new Error('No identity')
+  // Verify the secretcode is correct by trying to decrypt
+  const key = await deriveStorageKey(secretcode, null)
+  await setStorageKey(key)
+  // Try to decrypt to verify
+  const raw = localStorage.getItem(IDENTITY_KEY)
+  const data = raw ? JSON.parse(raw) : {}
+  if (data._enc && data._encIv) {
+    try {
+      const ct = new Uint8Array(data._enc)
+      const iv = new Uint8Array(data._encIv)
+      await decryptFromStorage(ct, iv, 'identity')
+    } catch {
+      throw new Error('Incorrect secret phrase')
+    }
+  }
+  // Switch to mnemonic-derived key
+  setSecretcodeEnabled(false)
+  clearSecretcodeState()
+  const seed = await mnemonicToSeed(currentIdentity.mnemonic)
+  const newKey = await deriveStorageKeyFromSeed(seed)
+  await setStorageKey(newKey)
+  // Re-encrypt identity
+  const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
+  data._enc = Array.from(encData.ct)
+  data._encIv = Array.from(encData.iv)
+  localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+}
+
+export async function changeSecretcode(oldSecretcode, newSecretcode) {
+  if (!currentIdentity) throw new Error('No identity')
+  // Verify old secretcode
+  const oldKey = await deriveStorageKey(oldSecretcode, null)
+  await setStorageKey(oldKey)
+  const raw = localStorage.getItem(IDENTITY_KEY)
+  const data = raw ? JSON.parse(raw) : {}
+  if (data._enc && data._encIv) {
+    try {
+      const ct = new Uint8Array(data._enc)
+      const iv = new Uint8Array(data._encIv)
+      await decryptFromStorage(ct, iv, 'identity')
+    } catch {
+      throw new Error('Incorrect current secret phrase')
+    }
+  }
+  // Set new secretcode
+  setSecretcodeEnabled(true)
+  const salt = crypto.getRandomValues(new Uint8Array(16))
+  setSecretcodeSalt(salt)
+  const newKey = await deriveStorageKey(newSecretcode, null)
+  await setStorageKey(newKey)
+  // Re-encrypt identity
+  const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
+  data._enc = Array.from(encData.ct)
+  data._encIv = Array.from(encData.iv)
+  localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+}

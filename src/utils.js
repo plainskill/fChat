@@ -11,7 +11,7 @@ export function formatRoomCode(code) {
 
 export function pubKeyShort(pubkey) {
   if (!pubkey || pubkey.length < 12) return pubkey || ''
-  const start = pubkey.startsWith('04') ? 2 : 0
+  const start = (pubkey.startsWith('04') || pubkey.startsWith('0x')) ? 2 : 0
   return '@' + pubkey.slice(start, start + 4) + '…' + pubkey.slice(-4)
 }
 

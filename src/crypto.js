@@ -2,7 +2,10 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
 function base64urlEncode(buf) {
-  return btoa(String.fromCharCode(...new Uint8Array(buf)))
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+  return btoa(binary)
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
@@ -78,12 +81,6 @@ function bytesToBigInt(buf) {
   return BigInt('0x' + Array.from(buf).map(b => b.toString(16).padStart(2, '0')).join(''))
 }
 
-function ensureValidScalar(dBytes) {
-  let d = bytesToBigInt(dBytes)
-  if (d === 0n || d >= N) d = (d % (N - 1n)) + 1n
-  return bigIntTo32Bytes(d)
-}
-
 export async function generateKeyPair() {
   return crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']
@@ -100,13 +97,17 @@ export async function importFromMnemonic(mnemonic) {
     { name: 'PBKDF2', salt: encoder.encode('fchat-identity'), iterations: 1000000, hash: 'SHA-256' },
     keyMaterial, 256
   )
-  const d = ensureValidScalar(new Uint8Array(bits))
-  const [qx, qy] = scalarMult(bytesToBigInt(d), GX, GY)
+  const dBytes = new Uint8Array(bits)
+  let d = bytesToBigInt(dBytes)
+  d = d % N
+  if (d === 0n) d = 1n
+  const dBuf = bigIntTo32Bytes(d)
+  const [qx, qy] = scalarMult(d, GX, GY)
 
   const jwk = {
     kty: 'EC',
     crv: 'P-256',
-    d: base64urlEncode(d),
+    d: base64urlEncode(dBuf),
     x: base64urlEncode(bigIntTo32Bytes(qx)),
     y: base64urlEncode(bigIntTo32Bytes(qy))
   }
@@ -115,7 +116,7 @@ export async function importFromMnemonic(mnemonic) {
     'jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']
   )
   const publicKey = await crypto.subtle.importKey(
-    'jwk', { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y },
+    'jwk', { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y, ext: true },
     { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']
   )
   return { privateKey, publicKey }
@@ -125,11 +126,11 @@ export async function importFromJWK(jwk) {
   const clean = { kty: jwk.kty, crv: jwk.crv || 'P-256', d: jwk.d, ext: true }
   if (jwk.x) clean.x = jwk.x
   if (jwk.y) clean.y = jwk.y
+  if (!clean.x || !clean.y) throw new Error('JWK private key missing x/y coordinates')
   const algo = { name: 'ECDSA', namedCurve: clean.crv }
   const privateKey = await crypto.subtle.importKey('jwk', clean, algo, true, ['sign'])
-  const exported = await crypto.subtle.exportKey('jwk', privateKey)
   const publicKey = await crypto.subtle.importKey(
-    'jwk', { kty: 'EC', crv: clean.crv, x: exported.x, y: exported.y, ext: true },
+    'jwk', { kty: 'EC', crv: clean.crv, x: clean.x, y: clean.y, ext: true },
     algo, true, ['verify']
   )
   return { privateKey, publicKey }
@@ -160,7 +161,8 @@ export async function verify(publicKey, signature, data) {
     return crypto.subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' }, publicKey, sig, buf
     )
-  } catch {
+  } catch (e) {
+    console.warn('Signature verification error:', e)
     return false
   }
 }
@@ -208,4 +210,48 @@ function hexToBytes(hex) {
   const buf = new Uint8Array(hex.length / 2)
   for (let i = 0; i < hex.length; i += 2) buf[i / 2] = parseInt(hex.slice(i, i + 2), 16)
   return buf
+}
+
+// --- Utility: base64 <-> Uint8Array ---
+
+export function uint8ToBase64(u8) {
+  let binary = ''
+  for (let i = 0; i < u8.length; i++) binary += String.fromCharCode(u8[i])
+  return btoa(binary)
+}
+
+export function base64ToUint8(b64) {
+  const binary = atob(b64)
+  const u8 = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) u8[i] = binary.charCodeAt(i)
+  return u8
+}
+
+// --- PBKDF2-based AES key derivation for storage encryption ---
+
+export async function deriveKeyFromPassword(password, salt, iterations = 600000) {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw', encoder.encode(password), { name: 'PBKDF2' }, false, ['deriveKey']
+  )
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  )
+}
+
+export async function deriveStorageKeyFromMnemonic(mnemonic) {
+  const { mnemonicToSeed } = await import('./bip39.js')
+  const seed = await mnemonicToSeed(mnemonic)
+  return deriveStorageKeyFromSeed(seed)
+}
+
+export async function deriveStorageKeyFromSeed(seed) {
+  return deriveKeyFromPassword(
+    Array.from(seed).map(b => b.toString(16).padStart(2, '0')).join(''),
+    encoder.encode('fchat-storage-v2'),
+    100000
+  )
 }
