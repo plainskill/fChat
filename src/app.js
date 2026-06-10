@@ -599,13 +599,13 @@ async function boot() {
     if (identity._needsSecretcode) {
       pendingIdentityStub = identity
       showOverlay('secretcode')
+      dismissBootLoader()
+      wireEvents()
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           $('#input-unlock-secretcode')?.focus()
         })
       })
-      dismissBootLoader()
-      wireEvents()
       return
     }
     await syncRoomsFromIndexedDB()
