@@ -27,6 +27,8 @@ const MAX_RAPID_RECONNECTS = 5
 const RAPID_RECONNECT_INTERVAL = 1000
 const BACKOFF_DELAY = 10000
 
+const APP_ID = 'fchat-v0.1'
+
 const DEFAULT_STUN_SERVERS = [
   'stun:stun.l.google.com:19302',
   'stun:stun.cloudflare.com:3478',
