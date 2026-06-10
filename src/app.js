@@ -2539,6 +2539,10 @@ async function wireEvents() {
     }
   })
 
+  $('#input-unlock-secretcode')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('#btn-unlock')?.click()
+  })
+
   $('#btn-unlock-clear')?.addEventListener('click', async () => {
     if (await confirm('This will delete all your data. Continue?')) {
       await clearAllData()
