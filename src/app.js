@@ -6,9 +6,9 @@ import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, 
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, activeRelay } from './network.js'
 import * as peerGuard from './peerGuard.js'
-import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash, computeMessageId } from './room.js'
+import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
-import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview } from './storage.js'
+import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview, getMessages } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 import { getRoomKey, initRoomKey, rotateRoomKey, importRoomKey, removeRoomKey, clearRoomKeyCache, getOrInitKEMKeyPair, getKEMPublicKeySync, storePeerKEMPublicKey, getPeerKEMPublicKey, clearPeerKEMData, deletePeerKEMPublicKey, getAllPeerKEMPublicKeys, encapsulateRoomKey, decapsulateRoomKey, serializeKeyBundle, deserializeKeyBundle, serializeKEMPublicKey, deserializeKEMPublicKey, decryptMessage, clearAllE2EEData } from './e2ee.js'
 
@@ -971,7 +971,7 @@ async function admitPeer(peerId, pubkey, username) {
   const displayName = username ? `${username} (${shortKey})` : shortKey
   refreshRoomStatus()
 
-  const msgs = await loadMessages(currentRoomCode)
+  const msgs = await getMessages(currentRoomCode, 0, MAX_SYNC_MESSAGES)
   const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
   const configToSend = currentRoomConfig || await loadConfig(currentRoomCode) || getDefaultConfig()
   const roomData = getRooms().find(r => r.code === currentRoomCode)
@@ -1111,11 +1111,7 @@ async function isValidIncomingMessage(msg, skipPrevCheck) {
     if (msg.ts && !peerGuard.validateTimestamp(msg.ts)) return false
     if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
     const idInput = msg.content.encrypted ? msg.content.ciphertext : (msg.content.text || '')
-    let expectedId = await computeMessageId(msg.prev, msg.author, msg.ts, idInput)
-    if (msg.id !== expectedId) {
-      // Backward compatibility: try old simple concat hash format
-      expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
-    }
+    const expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
     if (msg.id !== expectedId) return false
     const msgData = JSON.stringify({ type: msg.type, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
     return verifySignature(msg.author, msg.sig, msgData)
@@ -1580,14 +1576,13 @@ async function handlePeerMessage(data, peerId) {
     if (!allowList.includes(senderPubkey) && senderPubkey !== currentRoomConfig?.creator) return
     const since = typeof data.since === 'number' ? data.since : 0
     try {
-      const allMsgs = await loadMessages(currentRoomCode)
-      const afterMsgs = allMsgs.filter(m => m.ts > since).slice(0, MAX_SYNC_MESSAGES)
-      if (afterMsgs.length > 0) {
+      const allMsgs = await getMessages(currentRoomCode, since + 1, MAX_SYNC_MESSAGES)
+      if (allMsgs.length > 0) {
         const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
         sendToPeer(peerId, {
           type: 'sync',
           roomCode: currentRoomCode,
-          messages: afterMsgs,
+          messages: allMsgs,
           proposals: activeProposals,
           config: currentRoomConfig,
           config_version: currentRoomConfig?.config_version || 0

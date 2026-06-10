@@ -61,15 +61,6 @@ function checkRateLimit(config) {
   if (recentMessages.length >= limit.count) throw new Error('Rate limit exceeded. Slow down.')
 }
 
-// Build a structured message ID using length-prefixed concatenation
-// This prevents length-extension style collisions from simple string concat.
-export async function computeMessageId(lastId, author, ts, input) {
-  const parts = [lastId, author, String(ts), input]
-  const lengths = parts.map(p => p.length)
-  const combined = lengths.join('/') + ':' + parts.join('')
-  return sha256(combined)
-}
-
 export async function createChatMessage(roomCode, text) {
   const identity = getIdentity()
   if (!identity) throw new Error('No identity')
@@ -112,7 +103,7 @@ export async function createChatMessage(roomCode, text) {
     sig: ''
   }
 
-  msg.id = await computeMessageId(lastId, identity.pubkey, ts, idInput)
+  msg.id = await sha256(lastId + identity.pubkey + ts + idInput)
   msg.sig = await signMessage(msg)
   setLastMessageId(roomCode, msg.id)
   registerMessageId(roomCode, msg.id)
