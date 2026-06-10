@@ -1,7 +1,7 @@
-import { generateMnemonic, validateMnemonic, wordsFromInput, mnemonicToSeed } from './bip39.js'
-import { generateKeyPair, importFromMnemonic, importFromJWK, exportKeyJWK, getPubKeyHex, sign as cryptoSign, signatureToBase64, deriveStorageKeyFromMnemonic, deriveStorageKeyFromSeed, deriveKeyFromPassword } from './crypto.js'
+import { generateMnemonic, validateMnemonic, wordsFromInput } from './bip39.js'
+import { generateKeyPair, importFromMnemonic, importFromJWK, exportKeyJWK, getPubKeyHex, sign as cryptoSign, signatureToBase64 } from './crypto.js'
 import { pubKeyShort } from './utils.js'
-import { encryptForStorage, decryptFromStorage, deriveStorageKey, isSecretcodeEnabled, setSecretcodeEnabled, clearSecretcodeState, getSecretcodeSalt, setSecretcodeSalt, setStorageKey } from './storage.js'
+import { encryptForStorage, decryptFromStorage, deriveStorageKey, isSecretcodeEnabled, setSecretcodeEnabled, clearSecretcodeState, getSecretcodeSalt, setSecretcodeSalt, setStorageKey, getIdentityEncryptionKey } from './storage.js'
 
 const IDENTITY_KEY = 'fchat_identity'
 const ROOMS_KEY = 'fchat_rooms'
@@ -60,11 +60,11 @@ export async function createIdentity(username, secretcode = null) {
       _encIv: Array.from(encData.iv)
     }
   } else {
+    // Non-secretcode: use legacy random key from IndexedDB
+    // (deriving from mnemonic creates a chicken-and-egg problem on load
+    // since the mnemonic itself is encrypted with the storage key)
     setSecretcodeEnabled(false)
     clearSecretcodeState()
-    const seed = await mnemonicToSeed(mnemonic)
-    const key = await deriveStorageKeyFromSeed(seed)
-    await setStorageKey(key)
     const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic }), 'identity')
     stored = {
       username,
@@ -115,11 +115,9 @@ export async function restoreIdentity(words, secretcode = null) {
       _encIv: Array.from(encData.iv)
     }
   } else {
+    // Non-secretcode: use legacy random key from IndexedDB
     setSecretcodeEnabled(false)
     clearSecretcodeState()
-    const seed = await mnemonicToSeed(words)
-    const key = await deriveStorageKeyFromSeed(seed)
-    await setStorageKey(key)
     const encData = await encryptForStorage(JSON.stringify({ privateJwk, mnemonic: words }), 'identity')
     stored = {
       username: identity.username,
@@ -149,16 +147,13 @@ export async function loadIdentity(secretcode = null) {
     }
 
     // Derive the storage key
-    let key
+    let key = null
     if (needsSecretcode) {
       key = await deriveStorageKey(secretcode, null)
-    } else {
-      // Non-secretcode: derive from mnemonic seed
-      // We need to try legacy path first (random key in IndexedDB)
-      // then fall back to mnemonic-derived if that fails
-      key = null // will be resolved by getIdentityEncryptionKey fallback
+      await setStorageKey(key)
     }
-    if (key) await setStorageKey(key)
+    // Non-secretcode: don't set _storageKey, let getIdentityEncryptionKey()
+    // fall back to the legacy random key in IndexedDB
 
     let privateJwk = data.privateJwk
     let mnemonic = data.mnemonic
@@ -621,13 +616,15 @@ export async function disableSecretcode(secretcode) {
       throw new Error('Incorrect secret phrase')
     }
   }
-  // Switch to mnemonic-derived key
+  // Switch to legacy random key from IndexedDB
   setSecretcodeEnabled(false)
   clearSecretcodeState()
-  const seed = await mnemonicToSeed(currentIdentity.mnemonic)
-  const newKey = await deriveStorageKeyFromSeed(seed)
+  // Clear the secretcode-derived key so getIdentityEncryptionKey() falls back
+  // to the legacy random key in IndexedDB
+  await setStorageKey(null)
+  const newKey = await getIdentityEncryptionKey()
   await setStorageKey(newKey)
-  // Re-encrypt identity
+  // Re-encrypt identity with the legacy key
   const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
   data._enc = Array.from(encData.ct)
   data._encIv = Array.from(encData.iv)
