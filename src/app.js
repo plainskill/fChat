@@ -599,6 +599,7 @@ async function boot() {
     if (identity._needsSecretcode) {
       pendingIdentityStub = identity
       showOverlay('secretcode')
+      setTimeout(() => $('#input-unlock-secretcode')?.focus(), 100)
       dismissBootLoader()
       wireEvents()
       return
