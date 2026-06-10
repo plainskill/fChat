@@ -6,7 +6,7 @@ import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, 
 import { validateMnemonic, wordsFromInput } from './bip39.js'
 import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, activeRelay } from './network.js'
 import * as peerGuard from './peerGuard.js'
-import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
+import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash, computeMessageId } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
 import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
@@ -1111,7 +1111,11 @@ async function isValidIncomingMessage(msg, skipPrevCheck) {
     if (msg.ts && !peerGuard.validateTimestamp(msg.ts)) return false
     if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
     const idInput = msg.content.encrypted ? msg.content.ciphertext : (msg.content.text || '')
-    const expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
+    let expectedId = await computeMessageId(msg.prev, msg.author, msg.ts, idInput)
+    if (msg.id !== expectedId) {
+      // Backward compatibility: try old simple concat hash format
+      expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
+    }
     if (msg.id !== expectedId) return false
     const msgData = JSON.stringify({ type: msg.type, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
     return verifySignature(msg.author, msg.sig, msgData)
@@ -1568,6 +1572,32 @@ async function handlePeerMessage(data, peerId) {
   }
 
   if (!isApproved) return
+
+  if (data.type === 'sync_request') {
+    const senderPubkey = peerPubkeys.get(peerId)
+    if (!senderPubkey) return
+    const allowList = currentRoomConfig?.allow_list || []
+    if (!allowList.includes(senderPubkey) && senderPubkey !== currentRoomConfig?.creator) return
+    const since = typeof data.since === 'number' ? data.since : 0
+    try {
+      const allMsgs = await loadMessages(currentRoomCode)
+      const afterMsgs = allMsgs.filter(m => m.ts > since).slice(0, MAX_SYNC_MESSAGES)
+      if (afterMsgs.length > 0) {
+        const activeProposals = pendingProposals.filter(p => !p.resolved && p.expires > Date.now())
+        sendToPeer(peerId, {
+          type: 'sync',
+          roomCode: currentRoomCode,
+          messages: afterMsgs,
+          proposals: activeProposals,
+          config: currentRoomConfig,
+          config_version: currentRoomConfig?.config_version || 0
+        })
+      }
+    } catch (e) {
+      console.warn('Failed to handle sync_request:', e)
+    }
+    return
+  }
 
   if (data.type === 'config_request') {
     const requesterPubkey = peerPubkeys.get(peerId)
