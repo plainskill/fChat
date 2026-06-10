@@ -189,7 +189,7 @@ function highlightMentions(text) {
       if (args[i + 1] !== undefined) {
         const p = patterns[i]
         let html = '<span class="mention'
-        if (p.isSelf) html += ' mention-self'
+        if (p.isSelf || p.type === 'room') html += ' mention-self'
         html += '"'
         if (p.type === 'room') html += ' data-mention="room"'
         else if (p.type === 'user') html += ` data-mention="user" data-pubkey="${p.pubkey}"`
