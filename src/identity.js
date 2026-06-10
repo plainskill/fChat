@@ -2,6 +2,7 @@ import { generateMnemonic, validateMnemonic, wordsFromInput } from './bip39.js'
 import { generateKeyPair, importFromMnemonic, importFromJWK, exportKeyJWK, getPubKeyHex, sign as cryptoSign, signatureToBase64 } from './crypto.js'
 import { pubKeyShort } from './utils.js'
 import { encryptForStorage, decryptFromStorage, deriveStorageKey, isSecretcodeEnabled, setSecretcodeEnabled, clearSecretcodeState, getSecretcodeSalt, setSecretcodeSalt, setStorageKey, getIdentityEncryptionKey } from './storage.js'
+import { migrateE2EEData } from './e2ee.js'
 
 const IDENTITY_KEY = 'fchat_identity'
 const ROOMS_KEY = 'fchat_rooms'
@@ -585,11 +586,13 @@ export function setPingEnabled(v) {
 export async function enableSecretcode(secretcode) {
   if (!currentIdentity) throw new Error('No identity')
   if (!secretcode || secretcode.length < 4) throw new Error('Secret phrase must be at least 4 characters')
+  // Save old key for migration
+  const oldKey = await getIdentityEncryptionKey()
   setSecretcodeEnabled(true)
   const salt = getSecretcodeSalt() || crypto.getRandomValues(new Uint8Array(16))
   if (!getSecretcodeSalt()) setSecretcodeSalt(salt)
-  const key = await deriveStorageKey(secretcode, null)
-  await setStorageKey(key)
+  const newKey = await deriveStorageKey(secretcode, null)
+  await setStorageKey(newKey)
   // Re-encrypt identity with the new key
   const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
   const raw = localStorage.getItem(IDENTITY_KEY)
@@ -597,13 +600,15 @@ export async function enableSecretcode(secretcode) {
   data._enc = Array.from(encData.ct)
   data._encIv = Array.from(encData.iv)
   localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+  // Migrate E2EE data (room keys, KEM keypairs) to new key
+  await migrateE2EEData(oldKey, newKey)
 }
 
 export async function disableSecretcode(secretcode) {
   if (!currentIdentity) throw new Error('No identity')
   // Verify the secretcode is correct by trying to decrypt
-  const key = await deriveStorageKey(secretcode, null)
-  await setStorageKey(key)
+  const oldKey = await deriveStorageKey(secretcode, null)
+  await setStorageKey(oldKey)
   // Try to decrypt to verify
   const raw = localStorage.getItem(IDENTITY_KEY)
   const data = raw ? JSON.parse(raw) : {}
@@ -619,8 +624,6 @@ export async function disableSecretcode(secretcode) {
   // Switch to legacy random key from IndexedDB
   setSecretcodeEnabled(false)
   clearSecretcodeState()
-  // Clear the secretcode-derived key so getIdentityEncryptionKey() falls back
-  // to the legacy random key in IndexedDB
   await setStorageKey(null)
   const newKey = await getIdentityEncryptionKey()
   await setStorageKey(newKey)
@@ -629,6 +632,8 @@ export async function disableSecretcode(secretcode) {
   data._enc = Array.from(encData.ct)
   data._encIv = Array.from(encData.iv)
   localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+  // Migrate E2EE data to legacy key
+  await migrateE2EEData(oldKey, newKey)
 }
 
 export async function changeSecretcode(oldSecretcode, newSecretcode) {
@@ -658,4 +663,6 @@ export async function changeSecretcode(oldSecretcode, newSecretcode) {
   data._enc = Array.from(encData.ct)
   data._encIv = Array.from(encData.iv)
   localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+  // Migrate E2EE data to new key
+  await migrateE2EEData(oldKey, newKey)
 }

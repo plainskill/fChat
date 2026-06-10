@@ -1,7 +1,7 @@
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { extract, expand } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { getIdentityEncryptionKey, encryptForStorage, decryptFromStorage } from './storage.js'
+import { getIdentityEncryptionKey, encryptForStorage, decryptFromStorage, setStorageKey } from './storage.js'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -400,4 +400,114 @@ export async function clearAllE2EEData() {
     req1.onsuccess = req1.onerror = check
     req2.onsuccess = req2.onerror = check
   })
+}
+
+// --- Migration: re-encrypt all E2EE data when storage key changes ---
+
+export async function migrateE2EEData(oldKey, newKey) {
+  if (!oldKey || !newKey) return
+
+  // Re-encrypt room keys
+  await setStorageKey(oldKey)
+  const e2eeDB = await openE2EEDB()
+  const roomKeyRecords = await new Promise((resolve, reject) => {
+    const tx = e2eeDB.transaction(E2EE_STORE, 'readonly')
+    const store = tx.objectStore(E2EE_STORE)
+    const req = store.getAll()
+    req.onsuccess = () => resolve(req.result || [])
+    req.onerror = () => reject(req.error)
+  })
+
+  const reencryptedRoomKeys = []
+  for (const r of roomKeyRecords) {
+    if (r._enc && r._encIv) {
+      try {
+        const ct = new Uint8Array(r._enc)
+        const iv = new Uint8Array(r._encIv)
+        const decrypted = await decryptFromStorage(ct, iv, 'room_key')
+        await setStorageKey(newKey)
+        const enc = await encryptForStorage(decrypted, 'room_key')
+        reencryptedRoomKeys.push({
+          roomCode: r.roomCode,
+          _enc: Array.from(enc.ct),
+          _encIv: Array.from(enc.iv),
+          created: r.created
+        })
+        await setStorageKey(oldKey)
+      } catch (e) {
+        console.warn('Failed to migrate room key for', r.roomCode, e)
+        await setStorageKey(oldKey)
+      }
+    } else {
+      reencryptedRoomKeys.push(r) // plaintext, no re-encryption needed
+    }
+  }
+
+  // Write re-encrypted room keys
+  if (reencryptedRoomKeys.length > 0) {
+    await setStorageKey(newKey)
+    await new Promise((resolve, reject) => {
+      const tx = e2eeDB.transaction(E2EE_STORE, 'readwrite')
+      const store = tx.objectStore(E2EE_STORE)
+      for (const r of reencryptedRoomKeys) store.put(r)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+    })
+  }
+
+  // Re-encrypt KEM keypairs
+  await setStorageKey(oldKey)
+  const kemDB = await openKEMDB()
+  const kemRecords = await new Promise((resolve, reject) => {
+    const tx = kemDB.transaction(KEM_KEYPAIRS_STORE, 'readonly')
+    const store = tx.objectStore(KEM_KEYPAIRS_STORE)
+    const req = store.getAll()
+    req.onsuccess = () => resolve(req.result || [])
+    req.onerror = () => reject(req.error)
+  })
+
+  const reencryptedKEM = []
+  for (const r of kemRecords) {
+    if (r._enc && r._encIv) {
+      try {
+        const ct = new Uint8Array(r._enc)
+        const iv = new Uint8Array(r._encIv)
+        const decrypted = await decryptFromStorage(ct, iv, 'kem_key')
+        await setStorageKey(newKey)
+        const enc = await encryptForStorage(decrypted, 'kem_key')
+        reencryptedKEM.push({
+          roomCode: r.roomCode,
+          publicKey: r.publicKey,
+          _enc: Array.from(enc.ct),
+          _encIv: Array.from(enc.iv),
+          created: r.created
+        })
+        await setStorageKey(oldKey)
+      } catch (e) {
+        console.warn('Failed to migrate KEM keypair for', r.roomCode, e)
+        await setStorageKey(oldKey)
+      }
+    } else {
+      reencryptedKEM.push(r)
+    }
+  }
+
+  // Write re-encrypted KEM keypairs
+  if (reencryptedKEM.length > 0) {
+    await setStorageKey(newKey)
+    await new Promise((resolve, reject) => {
+      const tx = kemDB.transaction(KEM_KEYPAIRS_STORE, 'readwrite')
+      const store = tx.objectStore(KEM_KEYPAIRS_STORE)
+      for (const r of reencryptedKEM) store.put(r)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+    })
+  }
+
+  // Clear session caches so they reload from re-encrypted storage
+  roomKeyCache.clear()
+  sessionKEMKeyPairs.clear()
+
+  // Ensure newKey is active
+  await setStorageKey(newKey)
 }
