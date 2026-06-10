@@ -4,7 +4,7 @@ import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsern
 import { isSecretcodeEnabled } from './storage.js'
 import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
-import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, activeRelay } from './network.js'
+import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, relayWs } from './network.js'
 import * as peerGuard from './peerGuard.js'
 import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, getMessagesSince, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash, computeMessageId } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
@@ -294,9 +294,9 @@ function resizeImageAggressive(file) {
 }
 
 function getRelayUploadUrl() {
-  if (!activeRelay || activeRelay.readyState !== WebSocket.OPEN) return null
+  if (!relayWs || relayWs.readyState !== WebSocket.OPEN) return null
   try {
-    const url = new URL(activeRelay.url)
+    const url = new URL(relayWs.url)
     return url.origin + '/upload'
   } catch {
     return null
@@ -304,9 +304,9 @@ function getRelayUploadUrl() {
 }
 
 function getRelayUploadUsageKey() {
-  if (!activeRelay || activeRelay.readyState !== WebSocket.OPEN) return ''
+  if (!relayWs || relayWs.readyState !== WebSocket.OPEN) return ''
   try {
-    const wsOrigin = new URL(activeRelay.url).origin
+    const wsOrigin = new URL(relayWs.url).origin
     const relays = getRelays(currentRoomCode)
     for (const url of relays) {
       try {
@@ -907,21 +907,7 @@ async function enterRoom(code) {
   updateApprovalOverlay()
 
   try {
-    await joinRoom(currentRoomCode, topic, handlePeerMessage, handlePeerJoin, handlePeerLeave, async (code) => {
-      if (!code || code !== currentRoomCode) return
-      p2pConnected = false
-      updateApprovalOverlay()
-      const relays = getRelays(currentRoomCode)
-      for (const url of relays) {
-        try {
-          await connectRelay(url, currentRoomCode, handleRelayMessage, getIdentity, identitySign, getRelayUsageKey(url))
-          toast('Relay reconnected')
-          requestRelaySync(currentRoomCode, 0)
-        } catch (e) {
-          console.warn('Relay reconnect failed:', url, e?.message || e)
-        }
-      }
-    })
+    await joinRoom(currentRoomCode, topic, handlePeerMessage, handlePeerJoin, handlePeerLeave)
     p2pConnected = true
     updateApprovalOverlay()
     if (wasApproved) toast('Connected to room', 'success')
