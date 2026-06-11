@@ -170,7 +170,15 @@ func (c *Client) readPump() {
 			c.conn.SetReadDeadline(time.Now().Add(pongWait))
 		}
 
-		c.hub.incoming <- &IncomingMessage{client: c, data: message}
+		msgCopy := make([]byte, len(message))
+		copy(msgCopy, message)
+		select {
+		case c.hub.incoming <- &IncomingMessage{client: c, data: msgCopy}:
+		default:
+			go func() {
+				c.hub.incoming <- &IncomingMessage{client: c, data: msgCopy}
+			}()
+		}
 	}
 }
 

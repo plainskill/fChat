@@ -134,7 +134,7 @@ async function attemptReconnect() {
   }
 }
 
-export async function getConnectionHealth() {
+export function getConnectionHealth() {
   return {
     connected: connectedPeers.size > 0,
     peerCount: connectedPeers.size,

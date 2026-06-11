@@ -1,24 +1,26 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
-import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, updateReadRails, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML } from './ui.js'
+import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, updateReadRails, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML, resetRenderState } from './ui.js'
 import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey, getPingEnabled, setPingEnabled, changeSecretcode, disableSecretcode, enableSecretcode } from './identity.js'
 import { isSecretcodeEnabled } from './storage.js'
 import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
-import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, activeRelay } from './network.js'
+import { joinRoom, leaveRoom, broadcast, getPeerCount, getPeerIds, sendToPeer, sendToRelay, sendToRelayRaw, requestRelaySync, connectRelay, disconnectRelay, activeRelay, getConnectionHealth, selfId, currentRoom, connectedPeers } from './network.js'
 import * as peerGuard from './peerGuard.js'
 import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
-import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview, getMessages } from './storage.js'
+import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview, getMessages, getMessageCount } from './storage.js'
 import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 import { getRoomKey, initRoomKey, rotateRoomKey, importRoomKey, removeRoomKey, clearRoomKeyCache, getOrInitKEMKeyPair, getKEMPublicKeySync, storePeerKEMPublicKey, getPeerKEMPublicKey, clearPeerKEMData, deletePeerKEMPublicKey, getAllPeerKEMPublicKeys, encapsulateRoomKey, decapsulateRoomKey, serializeKeyBundle, deserializeKeyBundle, serializeKEMPublicKey, deserializeKEMPublicKey, decryptMessage, clearAllE2EEData } from './e2ee.js'
 
 let currentRoomCode = null
 let currentRoomConfig = null
+let currentRoomMessages = []
 let pendingMnemonic = null
 let pendingUsername = ''
 let pendingIdentityStub = null
 let proposalSpeed = 'standard'
 let markdownReady = false
+let markdownInitPromise = null
 let markedFn = null
 let DOMPurifyFn = null
 let knownPeers = new Map()
@@ -102,18 +104,35 @@ if (typeof window !== 'undefined') {
   }
 }
 const MAX_MESSAGE_SIZE = 65536
+const MAX_PLAINTEXT_CACHE = 10000
+const msgPlaintextCache = new Map()
 
 async function initMarkdown() {
   if (markdownReady) return
-  try {
-    const [m, d] = await Promise.all([import('marked'), import('dompurify')])
-    markedFn = m.marked || m.default
-    DOMPurifyFn = d.default || d
-    markedFn.setOptions({ breaks: true, gfm: true })
-    markdownReady = true
-  } catch (e) {
-    console.warn('Markdown loading failed:', e)
-  }
+  if (markdownInitPromise) return markdownInitPromise
+
+  markdownInitPromise = (async () => {
+    try {
+      const m = await import('marked')
+      markedFn = m.marked || m.default || m.parse
+      if (markedFn && typeof markedFn.setOptions === 'function') {
+        try { markedFn.setOptions({ breaks: true, gfm: true }) } catch {}
+      }
+    } catch (e) {
+      console.warn('Marked loading failed:', e)
+    }
+    try {
+      const d = await import('dompurify')
+      DOMPurifyFn = d.default || d
+    } catch (e) {
+      console.warn('DOMPurify loading failed:', e)
+    }
+    if (markedFn) markdownReady = true
+  })()
+
+  await markdownInitPromise
+  msgPlaintextCache.clear()
+  if (currentRoomCode) refreshMessageList()
 }
 
 function highlightMentions(text) {
@@ -205,7 +224,7 @@ function highlightMentions(text) {
   })
 }
 
-function renderMarkdown(text) {
+async function renderMarkdown(text) {
   try {
     text = text.replace(/```[ ]?fchat-base64-img\n([\s\S]*?)```/g, (_, b64) => {
       const data = b64.replace(/\s/g, '')
@@ -213,12 +232,22 @@ function renderMarkdown(text) {
       return `![image](data:${mime};base64,${data})`
     })
   } catch {}
-  if (!markdownReady || !markedFn || !DOMPurifyFn) return text
+
+  if (!markdownReady && markdownInitPromise) {
+    try { await markdownInitPromise } catch {}
+  }
+
+  if (!markdownReady || !markedFn) return text
   try {
     text = highlightMentions(text)
-    const html = markedFn.parse(text)
-    return DOMPurifyFn.sanitize(html)
-  } catch {
+    const opts = { breaks: true, gfm: true }
+    const html = typeof markedFn.parse === 'function' ? markedFn.parse(text, opts) : markedFn(text, opts)
+    if (DOMPurifyFn && typeof DOMPurifyFn.sanitize === 'function') {
+      return DOMPurifyFn.sanitize(html)
+    }
+    return html
+  } catch (e) {
+    console.warn('Markdown render failed:', e)
     return text
   }
 }
@@ -481,26 +510,35 @@ function insertTextAtCursor(text) {
 
 async function enrichMessagesWithPlaintext(msgs) {
   if (!currentRoomCode) return msgs
+  if (!msgs.length) return msgs
   const config = currentRoomConfig
-
-  // Non-encrypted rooms: still run through renderMarkdown for mention highlighting
-  if (!config?.encrypted) {
-    return msgs.map(m => ({
-      ...m,
-      _plaintext: m.content?.text || '',
-      _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
-    }))
-  }
-
-  const roomKey = await getRoomKey(currentRoomCode)
-  if (!roomKey) return msgs.map(m => ({
-    ...m,
-    _plaintext: m.content?.encrypted ? '[Encrypted — key not available]' : (m.content?.text || ''),
-    _html: m.type === 'chat' ? (m.content?.encrypted ? '[Encrypted — key not available]' : renderMarkdown(m.content?.text || '')) : undefined
-  }))
+  const roomKey = config?.encrypted ? await getRoomKey(currentRoomCode) : null
   const enriched = []
   for (const m of msgs) {
-    if (m.type === 'chat' && m.content?.encrypted) {
+    const cacheKey = m.id + ':' + (m.content?.keyVersion || '')
+    if (msgPlaintextCache.has(cacheKey)) {
+      const cached = msgPlaintextCache.get(cacheKey)
+      enriched.push({ ...m, _plaintext: cached._plaintext, _html: cached._html })
+      continue
+    }
+
+    if (m.type !== 'chat') {
+      enriched.push(m)
+      continue
+    }
+
+    if (!config?.encrypted) {
+      const html = await renderMarkdown(m.content?.text || '')
+      enriched.push({ ...m, _plaintext: m.content?.text || '', _html: html })
+      msgPlaintextCache.set(cacheKey, { _plaintext: m.content?.text || '', _html: html })
+      continue
+    }
+
+    if (m.content?.encrypted) {
+      if (!roomKey) {
+        enriched.push({ ...m, _plaintext: '[Encrypted — key not available]', _html: '[Encrypted — key not available]' })
+        continue
+      }
       let plaintext
       try {
         const ct = atob(m.content.ciphertext)
@@ -513,14 +551,19 @@ async function enrichMessagesWithPlaintext(msgs) {
       } catch {
         plaintext = '[Encrypted — decryption failed]'
       }
-      enriched.push({ ...m, _plaintext: plaintext, _html: renderMarkdown(plaintext) })
-    } else {
-      enriched.push({
-        ...m,
-        _plaintext: m.content?.text || '',
-        _html: m.type === 'chat' ? renderMarkdown(m.content?.text || '') : undefined
-      })
+      const html = await renderMarkdown(plaintext)
+      enriched.push({ ...m, _plaintext: plaintext, _html: html })
+      msgPlaintextCache.set(cacheKey, { _plaintext: plaintext, _html: html })
+      if (msgPlaintextCache.size > MAX_PLAINTEXT_CACHE) {
+        const firstKey = msgPlaintextCache.keys().next().value
+        msgPlaintextCache.delete(firstKey)
+      }
+      continue
     }
+
+    const html = await renderMarkdown(m.content?.text || '')
+    enriched.push({ ...m, _plaintext: m.content?.text || '', _html: html })
+    msgPlaintextCache.set(cacheKey, { _plaintext: m.content?.text || '', _html: html })
   }
   return enriched
 }
@@ -700,12 +743,95 @@ async function refreshRoomStatus(overrides) {
   if (emptyEl) emptyEl.style.display = memberCount <= 1 ? '' : 'none'
 }
 
+function renderP2PStatus() {
+  const content = $('#p2p-status-content')
+  if (!content) return
+  const health = getConnectionHealth()
+  const relayOk = activeRelay && activeRelay.readyState === WebSocket.OPEN
+  const peers = [...connectedPeers.entries()].map(([id, info]) => {
+    const age = Math.max(0, Math.round((Date.now() - info.joinedAt) / 1000))
+    const ageText = age < 60 ? `${age}s` : `${Math.floor(age / 60)}m ${age % 60}s`
+    return `<div class="peer-item"><span>${pubKeyShort(id)}</span><span class="peer-via">${info.via || 'p2p'} · ${ageText}</span></div>`
+  }).join('') || '<div class="peer-item" style="color:var(--text-muted);font-style:italic">No peers connected</div>'
+  content.innerHTML = `
+    <div class="status-row"><span class="status-label">Self ID</span><span class="status-value">${selfId ? pubKeyShort(selfId) : '—'}</span></div>
+    <div class="status-row"><span class="status-label">Room</span><span class="status-value">${currentRoom || '—'}</span></div>
+    <div class="status-row"><span class="status-label">Peers</span><span class="status-value">${health.peerCount}</span></div>
+    <div class="status-row" style="margin-top:4px">
+      <span class="status-label">Signaling</span>
+      <span class="status-value" style="display:flex;gap:4px">
+        <span class="status-badge ${health.hasNostr ? 'on' : 'off'}">nostr</span>
+        <span class="status-badge ${health.hasTorrent ? 'on' : 'off'}">torrent</span>
+        <span class="status-badge ${relayOk ? 'on' : 'off'}">relay</span>
+      </span>
+    </div>
+    <div class="peer-list">${peers}</div>
+  `
+}
+
+function updateP2PStatusBtn() {
+  const btn = $('#btn-p2p-status')
+  if (!btn) return
+  btn.classList.toggle('connected', connectedPeers.size > 0)
+}
+
+function renderConfigDebug() {
+  const body = $('#config-debug-body')
+  const state = $('#config-debug-state')
+  if (!body || !state) return
+  const json = currentRoomConfig ? JSON.stringify(currentRoomConfig, null, 2) : 'No config loaded'
+  body.textContent = json
+  if (configVerified) {
+    state.textContent = '\u2713 Verified'
+    state.style.color = 'var(--success)'
+    state.style.borderColor = 'var(--success-muted)'
+    state.style.background = 'var(--success-bg)'
+  } else {
+    state.textContent = '\u26A0 Unverified'
+    state.style.color = 'var(--warning)'
+    state.style.borderColor = 'var(--warning-muted)'
+    state.style.background = 'var(--warning-bg)'
+  }
+}
+
+let p2pStatusTimer = null
+function startP2PStatusRefresh() {
+  stopP2PStatusRefresh()
+  p2pStatusTimer = setInterval(() => {
+    updateP2PStatusBtn()
+    if ($('#p2p-status-panel')?.classList.contains('open')) renderP2PStatus()
+  }, 3000)
+}
+function stopP2PStatusRefresh() {
+  if (p2pStatusTimer) { clearInterval(p2pStatusTimer); p2pStatusTimer = null }
+}
+startP2PStatusRefresh()
+
 async function refreshMessageList() {
   if (!currentRoomCode) return
   const msgs = await loadMessages(currentRoomCode)
   const identity = getIdentity()
   const enriched = await enrichMessagesWithPlaintext(msgs)
+  currentRoomMessages = enriched
   renderMessages(enriched, identity, readReceipts, knownPeers)
+  scheduleReadObserver()
+}
+
+async function appendSingleMessage(msg) {
+  if (!currentRoomCode) return
+  if (seenMessageIds.has(msg.id)) return
+  seenMessageIds.add(msg.id)
+  registerMessageId(currentRoomCode, msg.id)
+  await saveMessage(currentRoomCode, msg)
+  if (msg.author && msg.username) {
+    knownPeers.set(msg.author, { pubkey: msg.author, username: msg.username })
+  }
+  const enrichedArr = await enrichMessagesWithPlaintext([msg])
+  const enriched = enrichedArr[0]
+  if (!enriched) return
+  currentRoomMessages.push(enriched)
+  const identity = getIdentity()
+  renderMessages([enriched], identity, readReceipts, knownPeers, true)
   scheduleReadObserver()
 }
 
@@ -778,6 +904,7 @@ async function enterRoom(code) {
     msgArea.innerHTML = ''
     if (empty) msgArea.appendChild(empty)
   }
+  resetRenderState()
   currentRoomCode = normalizeRoomCode(code)
   peerGuard.reset()
   showEmptyState(false)
@@ -801,7 +928,11 @@ async function enterRoom(code) {
   config = config || getDefaultConfig()
   currentRoomConfig = config
 
-  pruneMessages(currentRoomCode).catch(() => {})
+  const keepCount = currentRoomConfig?.max_local_history || 25000
+  const msgCount = await getMessageCount(currentRoomCode)
+  if (msgCount > keepCount) {
+    pruneMessages(currentRoomCode, keepCount).catch(() => {})
+  }
   if (config.name) syncRoomNameToRoomList(currentRoomCode, config.name)
 
   if (currentRoomConfig?.encrypted) {
@@ -858,6 +989,7 @@ async function enterRoom(code) {
   }
 
   const enriched = await enrichMessagesWithPlaintext(msgs)
+  currentRoomMessages = enriched
   renderMessages(enriched, identity, readReceipts, knownPeers)
 
   if (emptyEl) emptyEl.style.display = (msgs.length === 0 && memberCount <= 1) ? '' : 'none'
@@ -929,6 +1061,7 @@ async function enterRoom(code) {
     })
     p2pConnected = true
     updateApprovalOverlay()
+    updateP2PStatusBtn()
     if (wasApproved) toast('Connected to room', 'success')
     else updateApprovalOverlay()
   } catch (e) {
@@ -1114,7 +1247,8 @@ async function isValidIncomingMessage(msg, skipPrevCheck) {
       if (msg.content.text && msg.content.text.length > (1 << 20)) return false
     }
     if (msg.ts && !peerGuard.validateTimestamp(msg.ts)) return false
-    if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
+    // prev may reference pruned history; id + signature are sufficient for validation
+    // if (!skipPrevCheck && msg.prev !== '0' && !isKnownMessageId(currentRoomCode, msg.prev) && !seenMessageIds.has(msg.prev)) return false
     const idInput = msg.content.encrypted ? msg.content.ciphertext : (msg.content.text || '')
     const expectedId = await sha256(msg.prev + msg.author + msg.ts + idInput)
     if (msg.id !== expectedId) return false
@@ -1170,6 +1304,7 @@ async function handlePeerJoin(peerId) {
   const challengeSig = await identitySign(JSON.stringify(challengePayload))
   const challenge = { ...challengePayload, username: identity.username, sig: challengeSig }
   sendToPeer(peerId, challenge)
+  updateP2PStatusBtn()
 
   setTimeout(() => {
     if (pendingJoins.has(peerId)) {
@@ -1198,6 +1333,7 @@ async function handlePeerLeave(peerId) {
   }
 
   refreshRoomStatus()
+  updateP2PStatusBtn()
   if (!isApproved) updateApprovalOverlay()
 }
 
@@ -1717,12 +1853,6 @@ async function handlePeerMessage(data, peerId) {
     const msgData = JSON.stringify({ type: data.type, id: data.id, prev: data.prev, author: data.author, ts: data.ts, content: data.content })
     const valid = await verifySignature(data.author, data.sig, msgData)
     if (!valid) return
-    seenMessageIds.add(data.id)
-    registerMessageId(currentRoomCode, data.id)
-    await saveMessage(currentRoomCode, data)
-    if (data.author && data.username) {
-      knownPeers.set(data.author, { pubkey: data.author, username: data.username })
-    }
     if (getPingEnabled()) {
       // Fire-and-forget: decrypt is async but we don't block message
       // rendering on the ping check.  getMessageTextInline returns ''
@@ -1746,7 +1876,7 @@ async function handlePeerMessage(data, peerId) {
         }
       }).catch(() => {})
     }
-    await refreshMessageList()
+    await appendSingleMessage(data)
   }
 
   if (data.type === 'read_receipt') {
@@ -1763,9 +1893,7 @@ async function handlePeerMessage(data, peerId) {
     readReceipts.set(data.reader, { lastReadId: data.lastReadId, ts: data.ts, username: data.username || null })
     if (data.username) knownPeers.set(data.reader, { pubkey: data.reader, username: data.username })
     await saveReadReceipt(currentRoomCode, { reader: data.reader, username: data.username || null, lastReadId: data.lastReadId, ts: data.ts })
-    const msgs = await loadMessages(currentRoomCode)
-    const enriched = await enrichMessagesWithPlaintext(msgs)
-    updateReadRails(enriched, getIdentity(), readReceipts, knownPeers)
+    updateReadRails(currentRoomMessages, getIdentity(), readReceipts, knownPeers)
     return
   }
 
@@ -3442,6 +3570,35 @@ on('[data-remove-p2p]', 'click', (e, el) => {
   $('#btn-sidebar-settings')?.addEventListener('click', (e) => {
     e.stopPropagation()
     openSettings()
+  })
+
+  const p2pPanel = $('#p2p-status-panel')
+  $('#btn-p2p-status')?.addEventListener('click', (e) => {
+    e.stopPropagation()
+    if (p2pPanel) {
+      p2pPanel.classList.toggle('open')
+      if (p2pPanel.classList.contains('open')) renderP2PStatus()
+    }
+  })
+  $('#btn-close-p2p')?.addEventListener('click', () => {
+    p2pPanel?.classList.remove('open')
+  })
+  document.addEventListener('click', (e) => {
+    if (p2pPanel?.classList.contains('open') && !e.target.closest('#p2p-status-panel') && !e.target.closest('#btn-p2p-status')) {
+      p2pPanel.classList.remove('open')
+    }
+  })
+
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('#status-config-verify')) {
+      renderConfigDebug()
+      showModal('config-debug')
+    }
+  })
+  $('#btn-config-debug-close')?.addEventListener('click', () => hideModal('config-debug'))
+  $('#btn-config-verify')?.addEventListener('click', () => {
+    requestConfigFromPeers()
+    toast('Config verification requested', 'info')
   })
 
   $('#sidebar-user')?.addEventListener('click', openSettings)

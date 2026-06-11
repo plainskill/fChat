@@ -23,16 +23,6 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		if usageKey != "" && r.Header.Get("X-Usage-Key") != usageKey {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-
 		if len(allowed) > 0 {
 			origin := r.Header.Get("Origin")
 			if !allowed[origin] {
@@ -43,6 +33,23 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 		} else {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
+
+		if r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "X-Usage-Key")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if usageKey != "" && r.Header.Get("X-Usage-Key") != usageKey {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
 		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
@@ -84,8 +91,8 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 		if err != nil {
 			log.Printf("upload proxy error (dlvr.sh): %v", err)
 		} else {
-			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
+				defer resp.Body.Close()
 				var result struct {
 					URL string `json:"url"`
 				}
@@ -96,11 +103,17 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 					return
 				}
 			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 			resp.Body.Close()
 			log.Printf("dlvr.sh returned %d, trying 0x0.st", resp.StatusCode)
 		}
 
-		file.Seek(0, io.SeekStart)
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			log.Printf("upload fallback seek failed: %v", err)
+			http.Error(w, "upload failed", http.StatusInternalServerError)
+			return
+		}
+
 		pr2, pw2 := io.Pipe()
 		writer2 := multipart.NewWriter(pw2)
 		go func() {

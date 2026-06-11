@@ -325,8 +325,8 @@ export function renderRoomStatus(status) {
     parts.push(`<span class="status-item"><span class="lock-icon">\uD83D\uDD13</span> E2EE off</span>`)
   }
   if (status.relayConnected) parts.push(`<span class="status-item">\u26A1 relay</span>`)
-  if (status.configVerified === true) parts.push(`<span class="status-item" style="color:var(--success)">\u2713 config verified</span>`)
-  else if (status.configVerified === false && status.memberCount > 1) parts.push(`<span class="status-item" style="color:var(--warning)">\u26A0 config unverified</span>`)
+  if (status.configVerified === true) parts.push(`<span class="status-item status-item-link" id="status-config-verify" style="text-decoration:underline;cursor:pointer;color:var(--success)">\u2713 config verified</span>`)
+  else if (status.configVerified === false && status.memberCount > 1) parts.push(`<span class="status-item status-item-link" id="status-config-verify" style="text-decoration:underline;cursor:pointer;color:var(--warning)">\u26A0 config unverified</span>`)
   const prev = el.innerHTML
   el.innerHTML = parts.join('')
   if (prev !== el.innerHTML) {
@@ -382,42 +382,41 @@ export function updateReadRails(messages, identity, readReceipts, knownPeers) {
   }
 }
 
-export function renderMessages(messages, identity, readReceipts, knownPeers) {
+let _renderState = null
+
+export function resetRenderState() {
+  _renderState = null
+}
+
+export function renderMessages(messages, identity, readReceipts, knownPeers, incremental = false) {
   const area = $('#message-area')
   _knownPeers = knownPeers
   _readReceipts = readReceipts
 
-  const idToIndex = new Map()
-  messages.forEach((m, i) => { if (m.id) idToIndex.set(m.id, i) })
-
-  const readerLastIndex = new Map()
-  if (readReceipts) {
-    for (const [reader, data] of readReceipts) {
-      if (reader === identity?.pubkey) continue
-      const idx = idToIndex.get(data.lastReadId)
-      if (idx !== undefined) readerLastIndex.set(reader, { idx, username: data.username || null })
-    }
-  }
-
-  area.querySelectorAll('.msg-read-rail').forEach(el => el.remove())
-
   const wasAtBottom = area.scrollTop >= area.scrollHeight - area.clientHeight - 50
 
-  const renderedIds = new Set()
-  const renderedState = new Map()
-  area.querySelectorAll('.message, .msg-system, .msg-deleted').forEach(el => {
-    if (el.dataset.id) {
-      renderedIds.add(el.dataset.id)
-      renderedState.set(el.dataset.id, el.classList.contains('msg-deleted'))
-    }
-  })
+  let renderedIds, renderedState, lastDate, lastAuthor, lastTs, currentGroup
+  let newMessageCount = 0
+
+  if (incremental && _renderState) {
+    ({ renderedIds, renderedState, lastDate, lastAuthor, lastTs, currentGroup } = _renderState)
+  } else {
+    area.querySelectorAll('.msg-read-rail').forEach(el => el.remove())
+    renderedIds = new Set()
+    renderedState = new Map()
+    area.querySelectorAll('.message, .msg-system, .msg-deleted').forEach(el => {
+      if (el.dataset.id) {
+        renderedIds.add(el.dataset.id)
+        renderedState.set(el.dataset.id, el.classList.contains('msg-deleted'))
+      }
+    })
+    lastDate = ''
+    lastAuthor = ''
+    lastTs = 0
+    currentGroup = null
+  }
 
   const fragment = document.createDocumentFragment()
-  let lastDate = ''
-  let lastAuthor = ''
-  let lastTs = 0
-  let currentGroup = null
-  let newMessageCount = 0
 
   for (const msg of messages) {
     if (renderedIds.has(msg.id)) {
@@ -430,6 +429,13 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
           div.dataset.id = msg.id
           div.textContent = '[message deleted]'
           existingEl.replaceWith(div)
+        }
+      }
+      if (msg.type === 'chat' && msg._html) {
+        const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
+        const textEl = existingEl?.querySelector('.msg-text')
+        if (textEl && textEl.innerHTML !== msg._html) {
+          textEl.innerHTML = msg._html
         }
       }
       lastDate = new Date(msg.ts).toDateString()
@@ -464,6 +470,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
       fragment.appendChild(div)
       lastAuthor = ''
       currentGroup = null
+      renderedState.set(msg.id, false)
       continue
     }
 
@@ -475,6 +482,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
       fragment.appendChild(div)
       lastAuthor = ''
       currentGroup = null
+      renderedState.set(msg.id, true)
       continue
     }
 
@@ -555,6 +563,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
 
       lastAuthor = msg.author
       lastTs = msg.ts
+      renderedState.set(msg.id, false)
     }
   }
 
@@ -626,31 +635,47 @@ export function renderMessages(messages, identity, readReceipts, knownPeers) {
     })
   })
 
-  if (readerLastIndex.size > 0) {
-    const msgReaders = new Map()
-    for (const [reader, { idx, username: receiptUsername }] of readerLastIndex) {
-      const msg = messages[idx]
-      if (!msg || msg.type !== 'chat') continue
-      if (msg.author === reader) continue
-      if (!msgReaders.has(idx)) msgReaders.set(idx, [])
-      msgReaders.get(idx).push({ pubkey: reader, username: _knownPeers?.get(reader)?.username || receiptUsername || null })
+  if (!incremental) {
+    const idToIndex = new Map()
+    messages.forEach((m, i) => { if (m.id) idToIndex.set(m.id, i) })
+
+    const readerLastIndex = new Map()
+    if (readReceipts) {
+      for (const [reader, data] of readReceipts) {
+        if (reader === identity?.pubkey) continue
+        const idx = idToIndex.get(data.lastReadId)
+        if (idx !== undefined) readerLastIndex.set(reader, { idx, username: data.username || null })
+      }
     }
-    for (const [lastIdx, readers] of msgReaders) {
-      const msg = messages[lastIdx]
-      const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
-      if (!existingEl) continue
-      const isSelf = msg.author === identity?.pubkey
-      const first = readers[0]
-      const extra = readers.length - 1
-      const firstName = first.username || pubKeyShort(first.pubkey)
-      const rail = document.createElement('div')
-      rail.className = 'msg-read-rail'
-      if (isSelf) rail.dataset.self = ''
-      const allPubkeys = readers.map(r => r.pubkey).join(',')
-      rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${first.pubkey}" data-read-all-pubkeys="${escapeHtml(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
-      existingEl.insertBefore(rail, existingEl.firstChild)
+
+    if (readerLastIndex.size > 0) {
+      const msgReaders = new Map()
+      for (const [reader, { idx, username: receiptUsername }] of readerLastIndex) {
+        const msg = messages[idx]
+        if (!msg || msg.type !== 'chat') continue
+        if (msg.author === reader) continue
+        if (!msgReaders.has(idx)) msgReaders.set(idx, [])
+        msgReaders.get(idx).push({ pubkey: reader, username: _knownPeers?.get(reader)?.username || receiptUsername || null })
+      }
+      for (const [lastIdx, readers] of msgReaders) {
+        const msg = messages[lastIdx]
+        const existingEl = area.querySelector(`[data-id="${msg.id}"]`)
+        if (!existingEl) continue
+        const isSelf = msg.author === identity?.pubkey
+        const first = readers[0]
+        const extra = readers.length - 1
+        const firstName = first.username || pubKeyShort(first.pubkey)
+        const rail = document.createElement('div')
+        rail.className = 'msg-read-rail'
+        if (isSelf) rail.dataset.self = ''
+        const allPubkeys = readers.map(r => r.pubkey).join(',')
+        rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${first.pubkey}" data-read-all-pubkeys="${escapeHtml(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
+        existingEl.insertBefore(rail, existingEl.firstChild)
+      }
     }
   }
+
+  _renderState = { renderedIds, renderedState, lastDate, lastAuthor, lastTs, currentGroup }
 }
 
 export function renderMembers(members, identity, status = {}) {

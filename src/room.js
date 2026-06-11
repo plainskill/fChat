@@ -11,7 +11,7 @@ const IMMUTABLE_FIELDS = new Set(['creator'])
 const CONFIG_MERGE_WHITELIST = new Set([
   'name', 'encrypted', 'vote_threshold', 'standard_expiry_ms', 'quick_expiry_ms',
   'max_msg_length', 'proposal_cooldown', 'max_proposals', 'ban_list', 'muted_list',
-  'proposal_ban_list', 'allow_list', 'message_rate_limit', 'config_version'
+  'proposal_ban_list', 'allow_list', 'message_rate_limit', 'max_local_history', 'config_version'
 ])
 
 const DEFAULT_CONFIG = {
@@ -31,6 +31,7 @@ const DEFAULT_CONFIG = {
   allow_list: [],
   creator: '',
   message_rate_limit: { count: 10, window_ms: 10000 },
+  max_local_history: 25000,
   config_version: 0
 }
 

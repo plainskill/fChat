@@ -114,6 +114,9 @@ func (s *Storage) GetMessages(userPubkey, roomID string, since int64) ([]json.Ra
 		}
 		messages = append(messages, json.RawMessage(data))
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return messages, nil
 }
 

@@ -169,7 +169,7 @@ export async function getMessageCount(roomCode) {
   })
 }
 
-export async function pruneMessages(roomCode, keepCount = 5000) {
+export async function pruneMessages(roomCode, keepCount = 25000) {
   const db = await openDB(roomCode)
   return new Promise((resolve, reject) => {
     const store = db.transaction('messages', 'readonly').objectStore('messages')
@@ -177,20 +177,29 @@ export async function pruneMessages(roomCode, keepCount = 5000) {
     countReq.onsuccess = () => {
       const total = countReq.result
       if (total <= keepCount) { resolve(0); return }
+      const toDeleteCount = total - keepCount
+      const idsToDelete = []
       const idx = store.index('timestamp')
-      const allReq = idx.getAll()
-      allReq.onsuccess = () => {
-        const all = allReq.result
-        const toDelete = all.slice(0, total - keepCount)
-        const rwStore = db.transaction('messages', 'readwrite').objectStore('messages')
-        let deleted = 0
-        for (const msg of toDelete) {
-          const delReq = rwStore.delete(msg.id)
-          delReq.onsuccess = () => deleted++
+      const cursorReq = idx.openCursor()
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result
+        if (!cursor || idsToDelete.length >= toDeleteCount) {
+          if (idsToDelete.length === 0) { resolve(0); return }
+          const rw = db.transaction('messages', 'readwrite')
+          const rwStore = rw.objectStore('messages')
+          let deleted = 0
+          for (const id of idsToDelete) {
+            const delReq = rwStore.delete(id)
+            delReq.onsuccess = () => deleted++
+          }
+          rw.oncomplete = () => resolve(deleted)
+          rw.onerror = () => reject(rw.error)
+          return
         }
-        db.transaction('messages', 'readwrite').oncomplete = () => resolve(deleted)
+        idsToDelete.push(cursor.primaryKey)
+        cursor.continue()
       }
-      allReq.onerror = () => reject(allReq.error)
+      cursorReq.onerror = () => reject(cursorReq.error)
     }
     countReq.onerror = () => reject(countReq.error)
   })
