@@ -1,5 +1,6 @@
 import * as esbuild from 'esbuild'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 const isDev = process.argv.includes('--dev')
 
@@ -28,7 +29,7 @@ console.log(`Built dist/index.html (${(html.length / 1024).toFixed(1)}KB)`)
 if (!isDev) {
   const { execSync } = await import('node:child_process')
   try {
-    execSync('go build -o dist/fchat-relay .', { cwd: 'relay', stdio: 'inherit' })
+    execSync(`go build -o ${resolve('dist/fchat-relay')} .`, { cwd: 'relay', stdio: 'inherit' })
     console.log('Built dist/fchat-relay')
   } catch {
     console.warn('Skipping relay build (Go not available)')
