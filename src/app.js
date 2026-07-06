@@ -1,6 +1,6 @@
 import { $, $$, on, normalizeRoomCode, formatRoomCode, generateRoomCode, roomCodeToTopic, debounce, pubKeyShort, sha256, escapeHtml, secureRandomBytes } from './utils.js'
-import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, updateReadRails, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML, resetRenderState } from './ui.js'
-import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey, getPingEnabled, setPingEnabled, changeSecretcode, disableSecretcode, enableSecretcode } from './identity.js'
+import { showView, showOverlay, hideOverlay, showModal, hideModal, toast, renderRecoveryPhrase, renderImportGrid, getImportWords, renderSidebar, renderRoomHeader, renderRoomStatus, renderMessages, updateReadRails, renderMembers, renderRelays, renderSettingsRecovery, renderAccentPicker, applyAccentColor, autoResizeTextarea, setTheme, confirm, initConfirmHandler, initRoomStatusClickHandlers, dismissBootLoader, openMobileSidebar, closeMobileSidebar, usernameHTML, resetRenderState, detectImageMime, avatarHTML, avatarColor } from './ui.js'
+import { createIdentity, restoreIdentity, loadIdentity, getIdentity, updateUsername, getRooms, addRoom, removeRoom, updateRoomLastSeen, getRelays, setRelays, getRelayUsageKey, setRelayUsageKey, clearAllData, sign as identitySign, syncRoomsFromIndexedDB, getTorrentTrackers, setTorrentTrackers, getNostrRelays, setNostrRelays, getNostrOverride, setNostrOverride, getTorrentOverride, setTorrentOverride, getAccentColor, setAccentColor, getStunServers, setStunServers, getStunOverride, setStunOverride, getTurnServers, setTurnServers, getTurnOverride, setTurnOverride, getBubbleMode, setBubbleMode, getImgbbKey, setImgbbKey, getSlinkKey, setSlinkKey, getSlinkUrl, setSlinkUrl, getPingEnabled, setPingEnabled, changeSecretcode, disableSecretcode, enableSecretcode } from './identity.js'
 import { isSecretcodeEnabled } from './storage.js'
 import { exportBackup, importBackup, peekBackup, restoreBackup, downloadBackup, pickBackupFile } from './backup.js'
 import { validateMnemonic, wordsFromInput } from './bip39.js'
@@ -9,8 +9,8 @@ import * as peerGuard from './peerGuard.js'
 import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
 import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview, getMessages, getMessageCount } from './storage.js'
-import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
-import { getRoomKey, initRoomKey, rotateRoomKey, importRoomKey, removeRoomKey, clearRoomKeyCache, getOrInitKEMKeyPair, getKEMPublicKeySync, storePeerKEMPublicKey, getPeerKEMPublicKey, clearPeerKEMData, deletePeerKEMPublicKey, getAllPeerKEMPublicKeys, encapsulateRoomKey, decapsulateRoomKey, serializeKeyBundle, deserializeKeyBundle, serializeKEMPublicKey, deserializeKEMPublicKey, decryptMessage, clearAllE2EEData } from './e2ee.js'
+import { importPublicJWKFromHex, verify as cryptoVerify, base64ToUint8 } from './crypto.js'
+import { getRoomKey, initRoomKey, rotateRoomKey, importRoomKey, clearRoomKeyCache, getOrInitKEMKeyPair, getKEMPublicKeySync, storePeerKEMPublicKey, getPeerKEMPublicKey, clearPeerKEMData, deletePeerKEMPublicKey, getAllPeerKEMPublicKeys, encapsulateRoomKey, decapsulateRoomKey, serializeKeyBundle, deserializeKeyBundle, serializeKEMPublicKey, deserializeKEMPublicKey, decryptMessage, clearAllE2EEData } from './e2ee.js'
 
 let currentRoomCode = null
 let currentRoomConfig = null
@@ -44,6 +44,11 @@ let configConsensusResponses = new Map()
 let configConsensusTimer = null
 let configRetryTimer = null
 let memberExpiryTimer = null
+let typingTimer = null
+const TYPING_TIMEOUT = 3000
+const typingPeers = new Map()
+let lastTypingBroadcast = 0
+const TYPING_BROADCAST_INTERVAL = 800
 const MAX_SYNC_MESSAGES = 500
 const MAX_KNOWN_PEERS = 500
 const MAX_SEEN_MESSAGE_IDS = 10000
@@ -252,14 +257,6 @@ async function renderMarkdown(text) {
   }
 }
 
-function detectImageMime(b64) {
-  if (b64.startsWith('iVBOR')) return 'image/png'
-  if (b64.startsWith('/9j/')) return 'image/jpeg'
-  if (b64.startsWith('R0lGOD')) return 'image/gif'
-  if (b64.startsWith('UklGR')) return 'image/webp'
-  return 'image/png'
-}
-
 function resizeImage(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -351,10 +348,11 @@ function getRelayUploadUsageKey() {
 async function handleImageFile(file) {
   const encrypted = currentRoomConfig?.encrypted
   const imgbbKey = getImgbbKey()
+  const slinkKey = getSlinkKey()
   const relayUrl = getRelayUploadUrl()
 
   let choice = 'external'
-  if (encrypted && (relayUrl || imgbbKey)) {
+  if (encrypted && (relayUrl || imgbbKey || slinkKey)) {
     choice = await new Promise(resolve => {
       $('#upload-choice-title').textContent = 'Upload Image'
       $('#upload-choice-msg').textContent = 'This room uses end-to-end encryption. External image hosts will see your image URL (though not your chat text).'
@@ -394,6 +392,27 @@ async function handleImageFile(file) {
     if (!url || !url.startsWith('https://')) throw new Error('bad url')
     return url
   })
+  if (slinkKey) uploads.push(async () => {
+    const f = new FormData(); f.append('file', file, file.name || 'image.jpg')
+    const headers = { 'X-Slink-Url': getSlinkUrl(), 'X-Slink-Key': slinkKey }
+    if (relayUrl) {
+      const usageKey = getRelayUploadUsageKey()
+      if (usageKey) headers['X-Usage-Key'] = usageKey
+      const resp = await fetch(relayUrl, { method: 'POST', body: f, headers })
+      if (!resp.ok) throw new Error('slink relay ' + resp.status)
+      const url = (await resp.text()).trim()
+      if (!url || !url.startsWith('https://')) throw new Error('bad slink url')
+      return { slink: true, url }
+    }
+    // No relay: direct browser upload (requires CORS on the Slink instance).
+    const fd = new FormData(); fd.append('image', file, file.name || 'image.jpg')
+    const resp = await fetch(getSlinkUrl() + '/api/external/upload', { method: 'POST', body: fd, headers: { 'Authorization': 'Bearer ' + slinkKey } })
+    if (!resp.ok) throw new Error('slink')
+    const json = await resp.json()
+    if (!json.url) throw new Error('no url')
+    const url = json.url.startsWith('http') ? json.url : getSlinkUrl() + '/' + json.url.replace(/^\/+/, '')
+    return { slink: true, url }
+  })
   if (imgbbKey) uploads.push(async () => {
     const f = new FormData(); f.append('image', file, file.name)
     const resp = await fetch('https://api.imgbb.com/1/upload?key=' + imgbbKey, { method: 'POST', body: f })
@@ -419,12 +438,15 @@ async function handleImageFile(file) {
     return (await resp.text()).trim()
   })
 
+  let lastUploadErr = ''
   for (const upload of uploads) {
     try {
-      const url = await upload()
-      insertImageMarkdown(url)
+      const result = await upload()
+      // Slink returns a share-page URL (HTML), not a direct image; insert as a link.
+      if (result && result.slink) insertTextAtCursor('\n[' + (file.name || 'image') + '](' + result.url + ')\n')
+      else insertImageMarkdown(typeof result === 'string' ? result : result?.url)
       return
-    } catch {}
+    } catch (e) { lastUploadErr = e?.message || 'error' }
   }
 
   let blob
@@ -441,7 +463,7 @@ async function handleImageFile(file) {
   const b64 = dataUrl.replace(/^data:image\/[^;]+;base64,/, '')
   const maxLen = currentRoomConfig?.max_msg_length || (1 << 20)
   if (b64.length + 200 > maxLen) {
-    toast('Image too large (' + Math.round(b64.length / 1024) + 'KB). ' + (!imgbbKey ? 'Set an imgbb API key in Settings for direct uploads.' : ''), 'error')
+    toast('Image too large (' + Math.round(b64.length / 1024) + 'KB). ' + (lastUploadErr ? 'Uploads failed (' + lastUploadErr + ').' : (!imgbbKey && !slinkKey ? 'Set an image host API key in Settings for direct uploads.' : '')), 'error')
     return
   }
   insertImageBlock(b64)
@@ -449,9 +471,21 @@ async function handleImageFile(file) {
 
 async function handleFileUpload(file) {
   if (file.type.startsWith('image/')) return handleImageFile(file)
+  const slinkKey = getSlinkKey()
   const relayUrl = getRelayUploadUrl()
 
   const uploads = []
+  if (slinkKey && relayUrl) uploads.push(async () => {
+    const f = new FormData(); f.append('file', file, file.name || 'file')
+    const headers = { 'X-Slink-Url': getSlinkUrl(), 'X-Slink-Key': slinkKey }
+    const usageKey = getRelayUploadUsageKey()
+    if (usageKey) headers['X-Usage-Key'] = usageKey
+    const resp = await fetch(relayUrl, { method: 'POST', body: f, headers })
+    if (!resp.ok) throw new Error('slink relay ' + resp.status)
+    const url = (await resp.text()).trim()
+    if (!url || !url.startsWith('https://')) throw new Error('bad slink url')
+    return url
+  })
   if (relayUrl) uploads.push(async () => {
     const f = new FormData(); f.append('file', file, file.name)
     const usageKey = getRelayUploadUsageKey()
@@ -477,15 +511,16 @@ async function handleFileUpload(file) {
     return (await resp.text()).trim()
   })
 
+  let lastUploadErr = ''
   for (const upload of uploads) {
     try {
       const url = await upload()
       insertTextAtCursor('\n[' + file.name + '](' + url + ')\n')
       toast('File uploaded', 'success')
       return
-    } catch {}
+    } catch (e) { lastUploadErr = e?.message || 'error' }
   }
-  toast('Upload failed. All hosts unreachable. Connect a relay for more reliable file uploads.', 'error')
+  toast('Upload failed. All hosts unreachable' + (lastUploadErr ? ' (' + lastUploadErr + ')' : '') + '. Connect a relay for more reliable file uploads.', 'error')
 }
 
 function insertImageMarkdown(url) {
@@ -507,6 +542,8 @@ function insertTextAtCursor(text) {
   input.dispatchEvent(new Event('input'))
   input.focus()
 }
+
+
 
 async function enrichMessagesWithPlaintext(msgs) {
   if (!currentRoomCode) return msgs
@@ -692,7 +729,7 @@ function showConnectionError() {
 function showEmptyState(show) {
   const el = $('#content-empty')
   const roomContent = $('#room-content')
-  if (window.innerWidth <= 768 && show) {
+  if (window.innerWidth <= 900 && show) {
     if (el) el.style.display = 'none'
     if (roomContent) roomContent.style.display = 'none'
     openMobileSidebar()
@@ -710,7 +747,35 @@ function showHome() {
   hideOverlay()
   currentRoomCode = null
   currentRoomConfig = null
+  typingPeers.clear()
+  renderTypingIndicator()
   showEmptyState(true)
+}
+
+function renderTypingIndicator() {
+  const el = $('#typing-indicator')
+  if (!el) return
+  const now = Date.now()
+  const active = []
+  for (const [pubkey, data] of typingPeers) {
+    if (now - data.ts < TYPING_TIMEOUT) active.push({ pubkey, username: data.username || pubKeyShort(pubkey) })
+  }
+  if (active.length === 0) {
+    el.style.display = 'none'
+    el.innerHTML = ''
+    return
+  }
+  const MAX_AVATARS = 3
+  const shown = active.slice(0, MAX_AVATARS)
+  const extra = active.length - shown.length
+  const allPubkeys = active.map(a => a.pubkey).join(',')
+  const avatarHTMLStr = shown.map(a => `<div class="msg-read-avatar" data-read-all-pubkeys="${escapeHtml(allPubkeys)}" style="background:${avatarColor(a.pubkey)}">${escapeHtml((a.username[0] || '?').toUpperCase())}</div>`).join('')
+  const extraHTML = extra > 0 ? `<div class="typing-more" data-read-all-pubkeys="${escapeHtml(allPubkeys)}">+${extra}</div>` : ''
+  const label = active.length === 1
+    ? `<b>${escapeHtml(active[0].username)}</b> is typing`
+    : `${active.length} people are typing`
+  el.innerHTML = `<span class="typing-dots"><i></i><i></i><i></i></span><span class="typing-avatars">${avatarHTMLStr}${extraHTML}</span><span class="typing-label">${label}</span>`
+  el.style.display = 'flex'
 }
 
 function syncRoomNameToRoomList(code, name) {
@@ -1996,6 +2061,23 @@ async function handlePeerMessage(data, peerId) {
     }
   }
 
+  if (data.type === 'typing') {
+    if (!currentRoomCode || data.roomCode !== currentRoomCode) return
+    const identity = getIdentity()
+    if (data.author === identity?.pubkey) return
+    if (!isAuthorizedSender(data.author)) return
+    typingPeers.set(data.author, { username: data.username, ts: Date.now() })
+    renderTypingIndicator()
+    setTimeout(() => {
+      const entry = typingPeers.get(data.author)
+      if (entry && Date.now() - entry.ts >= TYPING_TIMEOUT) {
+        typingPeers.delete(data.author)
+        renderTypingIndicator()
+      }
+    }, TYPING_TIMEOUT + 100)
+    return
+  }
+
   if (data.type === 'read_receipt_request') {
     if (lastSentReadId && currentRoomCode) {
       const identity = getIdentity()
@@ -2063,21 +2145,6 @@ async function handlePeerMessage(data, peerId) {
         if (typeof payload.threshold !== 'number' || payload.threshold < 0.5 || payload.threshold > 1.0) return
         if (currentRoomConfig?.vote_threshold !== payload.threshold) {
           configChanges.vote_threshold = payload.threshold
-        }
-        break
-      }
-      case 'toggle_encryption': {
-        if (currentRoomConfig?.encrypted !== payload.enable) {
-          configChanges.encrypted = payload.enable
-        }
-        if (payload.enable) {
-          try {
-            await getOrInitKEMKeyPair(currentRoomCode)
-          } catch (e) {
-            console.warn('E2EE KEM init failed:', e)
-          }
-        } else {
-          await removeRoomKey(currentRoomCode)
         }
         break
       }
@@ -2170,6 +2237,7 @@ async function handlePeerMessage(data, peerId) {
     currentRoomConfig = { ...currentRoomConfig, ...configChanges }
     currentRoomConfig.config_version = (currentRoomConfig.config_version || 0) + 1
     await updateConfig(currentRoomCode, { ...configChanges, config_version: currentRoomConfig.config_version })
+    await refreshMessageList()
 
     const selfPubkey = getIdentity()?.pubkey
     if (selfPubkey && action === 'kick' && payload.pubkey === selfPubkey) {
@@ -2404,7 +2472,7 @@ async function sendMessage() {
   autoResizeTextarea(input)
 
   try {
-    const msg = await createChatMessage(currentRoomCode, text)
+    const msg = await createChatMessage(currentRoomCode, text, currentRoomConfig)
     seenMessageIds.add(msg.id)
     broadcast({ ...msg, roomCode: currentRoomCode })
     sendToRelay({ ...msg, roomCode: currentRoomCode })
@@ -3075,7 +3143,20 @@ async function wireEvents() {
   })
 
   const msgInput = $('#input-message')
-  msgInput?.addEventListener('input', () => autoResizeTextarea(msgInput))
+  msgInput?.addEventListener('input', () => {
+    autoResizeTextarea(msgInput)
+    if (!currentRoomCode || !isApproved) return
+    const now = Date.now()
+    if (now - lastTypingBroadcast < TYPING_BROADCAST_INTERVAL) {
+      if (typingTimer) clearTimeout(typingTimer)
+      typingTimer = setTimeout(() => { typingTimer = null }, TYPING_TIMEOUT)
+      return
+    }
+    lastTypingBroadcast = now
+    broadcast({ type: 'typing', roomCode: currentRoomCode, author: getIdentity()?.pubkey, username: getIdentity()?.username, ts: now })
+    if (typingTimer) clearTimeout(typingTimer)
+    typingTimer = setTimeout(() => { typingTimer = null }, TYPING_TIMEOUT)
+  })
   msgInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -3195,7 +3276,7 @@ async function wireEvents() {
   })
 
   $('#btn-back-home')?.addEventListener('click', () => {
-    if (window.innerWidth <= 768) {
+    if (window.innerWidth <= 900) {
       openMobileSidebar()
     } else {
       showHome()
@@ -3258,6 +3339,18 @@ async function wireEvents() {
     const key = imgbbInput?.value?.trim() || ''
     setImgbbKey(key)
     toast(key ? 'imgbb API key saved' : 'imgbb API key removed', 'success')
+  })
+
+  const slinkInput = $('#input-slink-key')
+  if (slinkInput) slinkInput.value = getSlinkKey()
+  const slinkUrlInput = $('#input-slink-url')
+  if (slinkUrlInput) slinkUrlInput.value = getSlinkUrl()
+  $('#btn-save-slink')?.addEventListener('click', () => {
+    const key = slinkInput?.value?.trim() || ''
+    setSlinkKey(key)
+    const url = slinkUrlInput?.value?.trim() || ''
+    setSlinkUrl(url)
+    toast('Slink settings saved', 'success')
   })
 
   // P2P Signaling settings
@@ -3849,8 +3942,7 @@ function renderProposalFields() {
 
   const actionOptions = {
     settings: [
-      { value: 'change_name', label: 'Change room name' },
-      { value: 'toggle_encryption', label: 'Toggle E2EE' }
+      { value: 'change_name', label: 'Change room name' }
     ],
     membership: [
       { value: 'kick', label: 'Kick a member' },
@@ -3904,12 +3996,6 @@ function renderPayloadFields() {
     case 'ban_proposals':
       container.innerHTML = '<input type="text" id="proposal-pubkey" class="input mono" placeholder="Member public key" style="font-size:.8rem" aria-label="Member public key"><div class="form-group" style="margin-top:8px"><label for="proposal-duration">Duration in minutes (0 = indefinite)</label><input type="number" id="proposal-duration" class="input" placeholder="0" min="0" step="1" value="0" aria-label="Ban duration in minutes"></div>'
       break
-    case 'toggle_encryption': {
-      const currentState = currentRoomConfig?.encrypted ? 'enabled' : 'disabled'
-      const newState = currentRoomConfig?.encrypted ? 'disable' : 'enable'
-      container.innerHTML = `<p class="hint">E2EE is currently <strong>${currentState}</strong>. This will <strong>${newState}</strong> end-to-end encryption for the room.</p>`
-      break
-    }
     case 'change_threshold':
       container.innerHTML = '<input type="number" id="proposal-threshold" class="input" placeholder="0.51" min="0.01" max="1.0" step="0.01" value="0.51" aria-label="Vote threshold">'
       break
@@ -3950,8 +4036,6 @@ function getProposalPayload(action) {
       const known = knownPeers.get(pubkey)
       return { pubkey, username: known?.username || '', duration_minutes: duration }
     }
-    case 'toggle_encryption':
-      return { enable: !currentRoomConfig?.encrypted }
     case 'change_threshold': {
       const threshold = parseFloat($('#proposal-threshold')?.value)
       if (isNaN(threshold) || threshold < 0.01 || threshold > 1.0) return null
@@ -4054,25 +4138,6 @@ async function applyProposal(proposal) {
       if (typeof payload.threshold !== 'number' || payload.threshold < 0.5 || payload.threshold > 1.0) break
       currentRoomConfig = await updateConfig(currentRoomCode, { vote_threshold: payload.threshold })
       toast(`Vote threshold changed to ${(payload.threshold * 100).toFixed(0)}%`, 'success')
-      break
-    case 'toggle_encryption':
-      currentRoomConfig = await updateConfig(currentRoomCode, { encrypted: payload.enable })
-      if (payload.enable) {
-        try {
-          const existingKey = await getRoomKey(currentRoomCode)
-          if (!existingKey) {
-            const newKey = await initRoomKey(currentRoomCode)
-            pendingKeyRotationBundles = await buildKeyRotationBundles(newKey)
-          }
-          await getOrInitKEMKeyPair(currentRoomCode)
-        } catch (e) {
-          console.warn('E2EE enable failed:', e)
-        }
-      } else {
-        await removeRoomKey(currentRoomCode)
-        pendingKeyRotationBundles = null
-      }
-      refreshRoomStatus()
       break
     case 'kick': {
       const kickBanList = currentRoomConfig.ban_list || []

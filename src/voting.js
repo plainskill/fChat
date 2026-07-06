@@ -82,7 +82,6 @@ function formatProposalSummary(category, action, payload) {
       ? `Revoke proposal rights from ${memberName} indefinitely`
       : `Revoke proposal rights from ${memberName} for ${payload.duration_minutes}m`
     case 'unban_proposals': return `Restore proposal rights to ${memberName}`
-    case 'toggle_encryption': return `${payload.enable ? 'Enable' : 'Disable'} E2EE`
     case 'delete_message': {
       const delName = payload.username || pubKeyShort(payload.author||'')
       return `Delete ${delName}'s message`

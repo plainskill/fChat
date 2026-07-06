@@ -62,11 +62,11 @@ function checkRateLimit(config) {
   if (recentMessages.length >= limit.count) throw new Error('Rate limit exceeded. Slow down.')
 }
 
-export async function createChatMessage(roomCode, text) {
+export async function createChatMessage(roomCode, text, configOverride = null) {
   const identity = getIdentity()
   if (!identity) throw new Error('No identity')
 
-  const config = await getConfig(roomCode) || getDefaultConfig()
+  const config = configOverride || (await getConfig(roomCode)) || getDefaultConfig()
   const maxLen = config.max_msg_length || (1 << 20)
   if (text.length > maxLen) throw new Error('Message too long (max ' + maxLen + ' chars)')
   checkRateLimit(config)

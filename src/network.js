@@ -181,7 +181,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
       const trysteroNostr = await import('@trystero-p2p/nostr')
       const config = { appId: APP_ID, rtcConfig }
       if (customNostrRelays.length > 0) {
-        config.relayConfig = { urls: customNostrRelays }
+        config.relayConfig = { urls: customNostrRelays, redundancy: Math.min(customNostrRelays.length, 6) }
       }
       nostrRoom = trysteroNostr.joinRoom(config, topic)
       const [send, onMessage] = nostrRoom.makeAction('msg')

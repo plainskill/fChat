@@ -37,7 +37,7 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "X-Usage-Key")
+			w.Header().Set("Access-Control-Allow-Headers", "X-Usage-Key, X-Slink-Url, X-Slink-Key")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -60,6 +60,69 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 			return
 		}
 		defer file.Close()
+
+		// Slink proxy: client passes its own Slink instance URL + API key;
+		// relay forwards server-side (bypasses browser CORS/CSRF limits).
+		if slinkURL := strings.TrimRight(r.Header.Get("X-Slink-Url"), "/"); slinkURL != "" {
+			slinkKey := r.Header.Get("X-Slink-Key")
+			pr, pw := io.Pipe()
+			writer := multipart.NewWriter(pw)
+			go func() {
+				defer pw.Close()
+				defer writer.Close()
+				part, err := writer.CreateFormFile("image", header.Filename)
+				if err != nil {
+					pw.CloseWithError(err)
+					return
+				}
+				if _, err := io.Copy(part, file); err != nil {
+					pw.CloseWithError(err)
+					return
+				}
+			}()
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, slinkURL+"/api/external/upload", pr)
+			if err != nil {
+				http.Error(w, "upload failed", http.StatusInternalServerError)
+				return
+			}
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			// Slink enforces same-origin CSRF on POSTs; present as same-origin.
+			req.Header.Set("Origin", slinkURL)
+			req.Header.Set("Referer", slinkURL+"/")
+			if slinkKey != "" {
+				req.Header.Set("Authorization", "Bearer "+slinkKey)
+			}
+			client := &http.Client{Timeout: 120 * time.Second}
+			resp, err := client.Do(req)
+			if err != nil {
+				log.Printf("slink proxy error: %v", err)
+				http.Error(w, "slink upload failed", http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+				log.Printf("slink returned %d: %s", resp.StatusCode, string(body))
+				http.Error(w, "slink rejected upload", resp.StatusCode)
+				return
+			}
+			var result struct {
+				URL string `json:"url"`
+			}
+			if json.NewDecoder(resp.Body).Decode(&result) != nil || result.URL == "" {
+				http.Error(w, "invalid slink response", http.StatusInternalServerError)
+				return
+			}
+			// Slink returns a relative share-page path (e.g. "i/abcd"); resolve to full URL.
+			fullURL := result.URL
+			if !strings.HasPrefix(fullURL, "http") {
+				fullURL = slinkURL + "/" + strings.TrimLeft(fullURL, "/")
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(fullURL))
+			return
+		}
 
 		pr, pw := io.Pipe()
 		writer := multipart.NewWriter(pw)

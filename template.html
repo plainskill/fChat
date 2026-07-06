@@ -6,10 +6,7 @@
 <title>fChat</title>
 <meta name="description" content="Decentralized chat with democratic governance">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; connect-src *; img-src 'self' data: https:; script-src 'self' https://esm.sh 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin="anonymous">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src *; img-src 'self' data: https:; script-src 'self' https://esm.sh 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:">
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 *,*::before,*::after{text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
@@ -23,8 +20,8 @@
   --warning:#c7a667;--warning-muted:#a8884a;--warning-bg:rgba(199,166,103,.08);
   --vote-yes:#7ab88a;--vote-no:#c77a7a;
   --radius:6px;--radius-lg:10px;--radius-full:9999px;
---font:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;
---mono:'JetBrains Mono','SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+--font:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;
+--mono:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
 --emoji:'Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji','EmojiOne Color','Android Emoji',sans-serif;
   --transition:150ms ease;--transition-smooth:250ms cubic-bezier(.4,0,.2,1);--transition-spring:300ms cubic-bezier(.34,1.56,.64,1);--transition-exit:200ms cubic-bezier(.4,0,1,1);--transition-dramatic:400ms cubic-bezier(.16,1,.3,1);
   --sidebar-w:260px;--msg-group-gap:12px;
@@ -279,6 +276,21 @@ h1,h2,h3,h4,h5,h6{font-family:var(--font);font-weight:700}
 .date-divider::before,.date-divider::after{content:'';flex:1;height:1px;background:var(--gradient-line)}
 
 .message-input-area{display:flex;flex-direction:column;padding:var(--sp-2) var(--sp-3);background:var(--gradient-header);border-top:1px solid var(--border);flex-shrink:0;box-shadow:0 -1px 4px rgba(0,0,0,.1);transition:background .3s ease}
+.typing-indicator{padding:0 var(--sp-3) var(--sp-1);display:flex;align-items:center;gap:var(--sp-2);animation:fadeIn .2s ease;min-height:0;overflow:hidden}
+.typing-dots{display:inline-flex;align-items:center;gap:3px;height:16px;flex-shrink:0;padding:0 2px}
+.typing-dots i{display:block;width:4px;height:4px;background:var(--text-muted);border-radius:50%;animation:typingBounce 1s infinite}
+.typing-dots i:nth-child(2){animation-delay:.15s}
+.typing-dots i:nth-child(3){animation-delay:.3s}
+.typing-avatars{display:flex;align-items:center;flex-shrink:0}
+.typing-avatars .msg-read-avatar{width:18px;height:18px;font-size:9px;border:2px solid var(--surface);box-shadow:0 0 0 1px var(--border);margin-left:-6px}
+.typing-avatars .msg-read-avatar:first-child{margin-left:0}
+.typing-avatars .typing-more{margin-left:-6px;width:18px;height:18px;border-radius:var(--radius-full);background:var(--surface-2);border:2px solid var(--surface);box-shadow:0 0 0 1px var(--border);display:flex;align-items:center;justify-content:center;font-size:8px;font-weight:700;color:var(--text-muted);line-height:1;cursor:pointer;transition:background var(--transition),color var(--transition)}
+.typing-avatars .typing-more:hover{background:var(--surface-3);color:var(--text-secondary)}
+.typing-label{font-size:.72rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex-shrink:1}
+.typing-label b{color:var(--text-secondary);font-weight:600}
+.typing-avatars .msg-read-avatar{cursor:pointer;transition:transform var(--transition)}
+.typing-avatars .msg-read-avatar:hover{transform:translateY(-1px)}
+@keyframes typingBounce{0%,80%,100%{transform:translateY(0);opacity:.5}40%{transform:translateY(-3px);opacity:1}}
 .message-input-area .textarea{border-radius:var(--radius);padding:var(--sp-2) var(--sp-3);font-size:.85rem;margin-bottom:var(--sp-1);background:var(--surface-2);border:1px solid var(--border);box-shadow:var(--shadow-inset);transition:border-color var(--transition-smooth),box-shadow var(--transition-smooth),background var(--transition)}
 .message-input-area .textarea:focus{border-color:var(--accent);box-shadow:var(--shadow-inset),0 0 0 3px var(--accent-subtle)}
 .message-input-area.drag-over .textarea{border-color:var(--accent);box-shadow:var(--shadow-inset),0 0 0 3px var(--accent-subtle);background:var(--accent-subtle)}
@@ -491,7 +503,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
 .p2p-status-panel .p2p-close{position:absolute;top:6px;right:6px;background:none;border:none;color:var(--text-muted);cursor:pointer;padding:2px 6px;font-size:.9rem;line-height:1;border-radius:var(--radius);transition:color var(--transition),background var(--transition)}
 .p2p-status-panel .p2p-close:hover{color:var(--danger);background:var(--danger-bg)}
 
-@media(max-width:768px){
+@media(max-width:900px){
   .sidebar{display:none}
   .sidebar.mobile-open{display:flex;position:fixed;inset:0;width:100%;z-index:60;border-radius:0;animation:slideInLeft .3s cubic-bezier(.16,1,.3,1)}
   .sidebar.mobile-closing{animation:slideOutLeft .25s cubic-bezier(.4,0,1,1) forwards}
@@ -524,7 +536,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
   .sidebar-room-leave{opacity:.4;transform:translateY(-50%) scale(1)}
   .sidebar-room:hover .sidebar-room-leave{opacity:.5;transform:translateY(-50%) scale(1)}
 }
-@media(min-width:769px) and (max-width:1024px){
+@media(min-width:901px) and (max-width:1100px){
   .sidebar{width:48px;overflow:visible;transition:width .3s cubic-bezier(.16,1,.3,1)}
   .sidebar-brand span,.sidebar-actions,.sidebar-room-info,.sidebar-room-leave,.sidebar-user-info,.sidebar-user-key{display:none}
   .sidebar-brand{justify-content:center;padding:var(--sp-2)}
@@ -647,6 +659,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
         <div id="message-area" class="message-area" role="log" aria-live="polite" aria-label="Chat messages">
           <div id="room-empty" class="msg-system" style="display:none">You're the first one here. Share the room code to invite people.</div>
         </div>
+        <div id="typing-indicator" class="typing-indicator" style="display:none"></div>
         <div class="message-input-area">
           <input type="file" id="input-image" hidden>
           <textarea id="input-message" class="input textarea" placeholder="Send a message… (Markdown works too!)" rows="1" aria-label="Message input"></textarea>
@@ -786,6 +799,15 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
           <div class="input-row">
             <input type="text" id="input-imgbb-key" class="input" placeholder="imgbb API key">
             <button id="btn-save-imgbb" class="btn btn-secondary btn-sm">Save</button>
+          </div>
+          <hr style="margin:12px 0;border:0;border-top:1px solid var(--bc)">
+          <p class="hint" style="margin-bottom:8px"><strong>Slink</strong> is a self-hosted image sharing service. Enter your instance URL and API key. To get an API key, sign in to your Slink instance, open your Profile, go to the <strong>API Keys</strong> tab, click <strong>Create API Key</strong>, and copy the key (shown only once). Images upload directly from your browser — no relay needed.</p>
+          <div class="input-row" style="margin-bottom:6px">
+            <input type="text" id="input-slink-url" class="input" placeholder="https://your-slink-instance.com">
+          </div>
+          <div class="input-row">
+            <input type="text" id="input-slink-key" class="input" placeholder="Slink API key">
+            <button id="btn-save-slink" class="btn btn-secondary btn-sm">Save</button>
           </div>
         </div>
         <div class="settings-section" style="--i:4">

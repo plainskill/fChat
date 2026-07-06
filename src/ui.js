@@ -1,7 +1,7 @@
 import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, escapeHtml } from './utils.js'
 import { setAccentColor, getCustomAccents, addCustomAccent } from './identity.js'
 
-function detectImageMime(b64) {
+export function detectImageMime(b64) {
   if (b64.startsWith('iVBOR')) return 'image/png'
   if (b64.startsWith('/9j/')) return 'image/jpeg'
   if (b64.startsWith('R0lGOD')) return 'image/gif'
@@ -527,17 +527,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers, inc
         text.innerHTML = msg._html
       } else {
         const raw = msg._plaintext || msg.content?.text || ''
-        const imgBlockRe = /```[ ]?fchat-base64-img\n([\s\S]*?)```/g
-        if (imgBlockRe.test(raw)) {
-          let html = escapeHtml(raw).replace(/```[ ]?fchat-base64-img\n([\s\S]*?)```/g, (_, b64) => {
-            const data = b64.replace(/\s/g, '')
-            const mime = detectImageMime(data)
-            return `<img src="data:${mime};base64,${data}" class="fchat-img fchat-img-processed">`
-          })
-          text.innerHTML = html
-        } else {
-          text.textContent = raw
-        }
+        text.textContent = raw
       }
       div.appendChild(text)
 
@@ -577,19 +567,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers, inc
   }
 
   area.querySelectorAll('.msg-text pre:not(.has-copy-btn)').forEach(pre => {
-    const code = pre.querySelector('code')
-    const langClass = code?.className || ''
-    if (langClass.includes('fchat-base64-img') || pre.textContent.trimStart().startsWith('fchat-base64-img')) {
-      const b64 = (code ? code.textContent : pre.textContent).replace(/^fchat-base64-img\n?/, '').trim()
-      if (b64) {
-        const mime = detectImageMime(b64)
-        const img = document.createElement('img')
-        img.src = `data:${mime};base64,${b64}`
-        img.className = 'fchat-img fchat-img-processed'
-        pre.replaceWith(img)
-      }
-      return
-    }
+    if (pre.textContent.trimStart().startsWith('fchat-base64-img')) return
     pre.classList.add('has-copy-btn')
     const btn = document.createElement('button')
     btn.className = 'code-copy-btn'
@@ -911,7 +889,7 @@ function dismissReadTooltip() {
 
 function initReadTooltipHandlers() {
   document.addEventListener('click', (e) => {
-    const pill = e.target.closest('.msg-read-pill[data-read-all-pubkeys]')
+    const pill = e.target.closest('[data-read-all-pubkeys]')
     if (pill) {
       e.stopPropagation()
       const pubkeys = pill.dataset.readAllPubkeys.split(',').filter(Boolean)

@@ -21,6 +21,9 @@ const TURN_OVERRIDE_KEY = 'fchat_turn_override'
 const BUBBLE_MODE_KEY = 'fchat_bubble_mode'
 const PING_ENABLED_KEY = 'fchat_ping_enabled'
 const IMGBB_KEY = 'fchat_imgbb_key'
+const SLINK_KEY = 'fchat_slink_key'
+const SLINK_URL_KEY = 'fchat_slink_url'
+const SLINK_DEFAULT_URL = 'https://img.plainskill.net'
 
 const DEFAULT_ACCENT = '#9d8ec7'
 
@@ -345,29 +348,13 @@ export async function setRelayUsageKey(url, key) {
 }
 
 export async function clearAllData() {
-  localStorage.removeItem(IDENTITY_KEY)
-  localStorage.removeItem(ROOMS_KEY)
-  localStorage.removeItem(RELAYS_KEY)
-  localStorage.removeItem(RELAY_USAGE_KEYS)
-  localStorage.removeItem(ACCENT_COLOR_KEY)
-  localStorage.removeItem(STUN_SERVERS_KEY)
-  localStorage.removeItem(STUN_OVERRIDE_KEY)
-  localStorage.removeItem(TURN_SERVERS_KEY)
-  localStorage.removeItem(TURN_OVERRIDE_KEY)
-  localStorage.removeItem(TORRENT_TRACKERS_KEY)
-  localStorage.removeItem(NOSTR_RELAYS_KEY)
-  localStorage.removeItem(NOSTR_OVERRIDE_KEY)
-  localStorage.removeItem(TORRENT_OVERRIDE_KEY)
-  localStorage.removeItem('fchat_theme')
-  localStorage.removeItem(PING_ENABLED_KEY)
-  localStorage.removeItem(CUSTOM_ACCENTS_KEY)
-  clearSecretcodeState()
-  const keysToRemove = []
+  const fchatKeys = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (key && (key.startsWith('fchat_voted_') || key.startsWith('fchat_nostr') || key.startsWith('fchat_torrent'))) keysToRemove.push(key)
+    if (key && key.startsWith('fchat_')) fchatKeys.push(key)
   }
-  keysToRemove.forEach(k => localStorage.removeItem(k))
+  fchatKeys.forEach(k => { try { localStorage.removeItem(k) } catch {} })
+  try { sessionStorage.clear() } catch {}
   try {
     const dbs = await (indexedDB.databases?.() || Promise.resolve([]))
     const deletions = dbs
@@ -377,6 +364,12 @@ export async function clearAllData() {
         req.onsuccess = req.onerror = () => resolve()
       }))
     await Promise.all(deletions)
+  } catch {}
+  try {
+    if (caches) {
+      const names = await caches.keys()
+      await Promise.all(names.map(n => caches.delete(n)))
+    }
   } catch {}
   currentIdentity = null
 }
@@ -440,12 +433,24 @@ export function setNostrOverride(enabled) {
   localStorage.setItem(NOSTR_OVERRIDE_KEY, enabled ? 'true' : 'false')
 }
 
+// Curated Nostr relays — all verified to accept Trystero's ephemeral signaling
+// events (kind 20000-29999). Sized well above Trystero's default redundancy (5)
+// so rate-limiting on a few relays under sustained load can't starve the pool.
+// Deliberately excludes high-traffic social relays (damus, nos.lol, nostr.band,
+// wellorder) that rate-limit or block Trystero traffic.
 const DEFAULT_NOSTR_RELAYS = [
-  'wss://relay.damus.io',
-  'wss://nos.lol',
-  'wss://nostr-pub.wellorder.net',
-  'wss://relay.nostr.net',
-  'wss://relay.nostr.band'
+  'wss://purplerelay.com',
+  'wss://relay.nostrdice.com',
+  'wss://strfry.openhoofd.nl',
+  'wss://talon.quest',
+  'wss://nostr.data.haus',
+  'wss://koru.bitcointxoko.org',
+  'wss://relay.artio.inf.unibe.ch',
+  'wss://nostr.vulpem.com',
+  'wss://chorus.pjv.me',
+  'wss://nostr.islandarea.net',
+  'wss://relay.froth.zone',
+  'wss://relay.agorist.space'
 ]
 
 export function getTorrentOverride() {
@@ -570,6 +575,29 @@ export function setImgbbKey(key) {
   try {
     if (key) localStorage.setItem(IMGBB_KEY, key)
     else localStorage.removeItem(IMGBB_KEY)
+  } catch {  }
+}
+
+export function getSlinkKey() {
+  try { return localStorage.getItem(SLINK_KEY) || '' } catch { return '' }
+}
+
+export function setSlinkKey(key) {
+  try {
+    if (key) localStorage.setItem(SLINK_KEY, key)
+    else localStorage.removeItem(SLINK_KEY)
+  } catch {  }
+}
+
+export function getSlinkUrl() {
+  try { return localStorage.getItem(SLINK_URL_KEY) || SLINK_DEFAULT_URL } catch { return SLINK_DEFAULT_URL }
+}
+
+export function setSlinkUrl(url) {
+  try {
+    const trimmed = (url || '').trim().replace(/\/+$/, '')
+    if (trimmed && trimmed !== SLINK_DEFAULT_URL) localStorage.setItem(SLINK_URL_KEY, trimmed)
+    else localStorage.removeItem(SLINK_URL_KEY)
   } catch {  }
 }
 
