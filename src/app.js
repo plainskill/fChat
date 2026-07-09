@@ -23,7 +23,14 @@ let markdownReady = false
 let markdownInitPromise = null
 let markedFn = null
 let DOMPurifyFn = null
-let knownPeers = new Map()
+let knownPeersVersion = 0
+const knownPeers = new Map()
+const _kpSet = knownPeers.set.bind(knownPeers)
+const _kpDelete = knownPeers.delete.bind(knownPeers)
+const _kpClear = knownPeers.clear.bind(knownPeers)
+knownPeers.set = function(...args) { _kpSet(...args); knownPeersVersion++; return knownPeers }
+knownPeers.delete = function(...args) { const r = _kpDelete(...args); if (r) knownPeersVersion++; return r }
+knownPeers.clear = function() { _kpClear(); knownPeersVersion++; }
 let pendingProposals = []
 let pendingJoins = new Map()
 let pendingJoinRequests = new Set()
@@ -221,12 +228,45 @@ function highlightMentions(text) {
           html += ` data-mention="key" data-pubkey="${p.pubkey}"`
           if (p.action === 'copy-username') html += ' data-action="copy-username"'
         }
-        html += `>${match}</span>`
+        html += `>${escapeHtml(match)}</span>`
         return html
       }
     }
     return match
   })
+}
+
+function highlightMentionsInHtml(html) {
+  if (!html || typeof document === 'undefined') return html
+  try {
+    const el = document.createElement('div')
+    el.innerHTML = html
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => {
+        const parent = node.parentElement
+        if (!parent) return NodeFilter.FILTER_REJECT
+        if (parent.closest('pre, code, .mention')) return NodeFilter.FILTER_REJECT
+        return NodeFilter.FILTER_ACCEPT
+      }
+    })
+    const nodes = []
+    let node
+    while ((node = walker.nextNode()) !== null) nodes.push(node)
+    for (const n of nodes) {
+      const highlighted = highlightMentions(n.textContent)
+      if (highlighted === n.textContent) continue
+      const wrapper = document.createElement('span')
+      wrapper.innerHTML = highlighted
+      while (wrapper.firstChild) {
+        n.parentNode.insertBefore(wrapper.firstChild, n)
+      }
+      n.remove()
+    }
+    return el.innerHTML
+  } catch (e) {
+    console.warn('Mention highlighting failed:', e)
+    return html
+  }
 }
 
 async function renderMarkdown(text) {
@@ -242,18 +282,22 @@ async function renderMarkdown(text) {
     try { await markdownInitPromise } catch {}
   }
 
-  if (!markdownReady || !markedFn) return text
+  if (!markdownReady || !markedFn) {
+    console.warn('Markdown not ready; falling back to plain text rendering')
+    return null
+  }
+
   try {
-    text = highlightMentions(text)
     const opts = { breaks: true, gfm: true }
     const html = typeof markedFn.parse === 'function' ? markedFn.parse(text, opts) : markedFn(text, opts)
     if (DOMPurifyFn && typeof DOMPurifyFn.sanitize === 'function') {
       return DOMPurifyFn.sanitize(html)
     }
-    return html
+    console.warn('DOMPurify not available; falling back to plain text rendering')
+    return null
   } catch (e) {
     console.warn('Markdown render failed:', e)
-    return text
+    return null
   }
 }
 
@@ -545,6 +589,11 @@ function insertTextAtCursor(text) {
 
 
 
+async function renderChatHtml(text) {
+  const html = await renderMarkdown(text)
+  return html ? highlightMentionsInHtml(html) : null
+}
+
 async function enrichMessagesWithPlaintext(msgs) {
   if (!currentRoomCode) return msgs
   if (!msgs.length) return msgs
@@ -552,7 +601,7 @@ async function enrichMessagesWithPlaintext(msgs) {
   const roomKey = config?.encrypted ? await getRoomKey(currentRoomCode) : null
   const enriched = []
   for (const m of msgs) {
-    const cacheKey = m.id + ':' + (m.content?.keyVersion || '')
+    const cacheKey = m.id + ':' + (m.content?.keyVersion || '') + ':' + knownPeersVersion
     if (msgPlaintextCache.has(cacheKey)) {
       const cached = msgPlaintextCache.get(cacheKey)
       enriched.push({ ...m, _plaintext: cached._plaintext, _html: cached._html })
@@ -565,7 +614,7 @@ async function enrichMessagesWithPlaintext(msgs) {
     }
 
     if (!config?.encrypted) {
-      const html = await renderMarkdown(m.content?.text || '')
+      const html = await renderChatHtml(m.content?.text || '')
       enriched.push({ ...m, _plaintext: m.content?.text || '', _html: html })
       msgPlaintextCache.set(cacheKey, { _plaintext: m.content?.text || '', _html: html })
       continue
@@ -588,7 +637,7 @@ async function enrichMessagesWithPlaintext(msgs) {
       } catch {
         plaintext = '[Encrypted — decryption failed]'
       }
-      const html = await renderMarkdown(plaintext)
+      const html = await renderChatHtml(plaintext)
       enriched.push({ ...m, _plaintext: plaintext, _html: html })
       msgPlaintextCache.set(cacheKey, { _plaintext: plaintext, _html: html })
       if (msgPlaintextCache.size > MAX_PLAINTEXT_CACHE) {
@@ -598,7 +647,7 @@ async function enrichMessagesWithPlaintext(msgs) {
       continue
     }
 
-    const html = await renderMarkdown(m.content?.text || '')
+    const html = await renderChatHtml(m.content?.text || '')
     enriched.push({ ...m, _plaintext: m.content?.text || '', _html: html })
     msgPlaintextCache.set(cacheKey, { _plaintext: m.content?.text || '', _html: html })
   }
@@ -3323,6 +3372,12 @@ async function wireEvents() {
     const name = $('#settings-username').value.trim()
     if (name) {
       await updateUsername(name)
+      const identity = getIdentity()
+      if (identity?.pubkey) {
+        knownPeers.set(identity.pubkey, { pubkey: identity.pubkey, username: identity.username })
+      }
+      renderSidebar(getIdentity(), getRooms())
+      if (currentRoomCode) await refreshMessageList()
       toast('Username updated!', 'success')
     }
   })
