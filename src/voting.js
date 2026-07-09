@@ -87,6 +87,7 @@ function formatProposalSummary(category, action, payload) {
       return `Delete ${delName}'s message`
     }
     case 'change_threshold': return `Change vote threshold to ${payload.threshold}`
+    case 'toggle_join_requests': return payload.enabled ? 'Enable join requests' : 'Disable join requests'
     default: return `${category}: ${action}`
   }
 }

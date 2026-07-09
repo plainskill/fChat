@@ -9,7 +9,7 @@ import * as peerGuard from './peerGuard.js'
 import { createChatMessage, createSystemMessage, createReadReceipt, loadMessages, loadConfig, updateConfig, getDefaultConfig, getConfigMergeWhitelist, isKnownMessageId, registerMessageId, incrementConfigVersion, computeConfigHash } from './room.js'
 import { createProposal, tallyVotes, formatProposalSummary } from './voting.js'
 import { saveMessage, saveMessages, addVoteRecord, hasVoted, saveProposal, getActiveProposals, getResolvedProposalIds, saveResolvedProposalId, saveReadReceipt, getReadReceipts, getOwnReadReceipt, pruneMessages, redactProposalPreview, getMessages, getMessageCount } from './storage.js'
-import { importPublicJWKFromHex, verify as cryptoVerify, base64ToUint8 } from './crypto.js'
+import { importPublicJWKFromHex, verify as cryptoVerify } from './crypto.js'
 import { getRoomKey, initRoomKey, rotateRoomKey, importRoomKey, clearRoomKeyCache, getOrInitKEMKeyPair, getKEMPublicKeySync, storePeerKEMPublicKey, getPeerKEMPublicKey, clearPeerKEMData, deletePeerKEMPublicKey, getAllPeerKEMPublicKeys, encapsulateRoomKey, decapsulateRoomKey, serializeKeyBundle, deserializeKeyBundle, serializeKEMPublicKey, deserializeKEMPublicKey, decryptMessage, clearAllE2EEData } from './e2ee.js'
 
 let currentRoomCode = null
@@ -407,7 +407,7 @@ async function handleImageFile(file) {
     // No relay: direct browser upload (requires CORS on the Slink instance).
     const fd = new FormData(); fd.append('image', file, file.name || 'image.jpg')
     const resp = await fetch(getSlinkUrl() + '/api/external/upload', { method: 'POST', body: fd, headers: { 'Authorization': 'Bearer ' + slinkKey } })
-    if (!resp.ok) throw new Error('slink')
+    if (!resp.ok) throw new Error('slink ' + resp.status)
     const json = await resp.json()
     if (!json.url) throw new Error('no url')
     const url = json.url.startsWith('http') ? json.url : getSlinkUrl() + '/' + json.url.replace(/^\/+/, '')
@@ -748,6 +748,7 @@ function showHome() {
   currentRoomCode = null
   currentRoomConfig = null
   typingPeers.clear()
+  if (typingTimer) { clearTimeout(typingTimer); typingTimer = null }
   renderTypingIndicator()
   showEmptyState(true)
 }
@@ -1454,6 +1455,11 @@ async function handlePeerMessage(data, peerId) {
       } catch {}
     }
 
+    // Solve proof-of-work to deter Sybil join-flood
+    // Input binds PoW to room + challenge nonce + requesting pubkey
+    const powInput = currentRoomCode + data.nonce + identity.pubkey
+    const { nonce: powNonce } = await peerGuard.solvePow(powInput)
+
     const sigInput = kemPubKeyData
       ? JSON.stringify({ nonce: data.nonce, kemPubKey: kemPubKeyData, roomCode: currentRoomCode })
       : JSON.stringify({ nonce: data.nonce, roomCode: currentRoomCode })
@@ -1461,6 +1467,7 @@ async function handlePeerMessage(data, peerId) {
     sendToPeer(peerId, {
       type: 'join_request',
       nonce: data.nonce,
+      powNonce,
       pubkey: identity.pubkey,
       username: identity.username,
       sig,
@@ -1481,6 +1488,11 @@ async function handlePeerMessage(data, peerId) {
       return
     }
     pendingJoins.delete(peerId)
+
+    // Verify proof-of-work (anti-Sybil gate)
+    const powInput = data.roomCode + data.nonce + data.pubkey
+    const powValid = await peerGuard.checkPow(powInput, data.powNonce)
+    if (!powValid) return
 
     const sigInput = data.kemPubKey
       ? JSON.stringify({ nonce: data.nonce, kemPubKey: data.kemPubKey, roomCode: data.roomCode })
@@ -1527,6 +1539,15 @@ async function handlePeerMessage(data, peerId) {
 
     if (isAllowed) {
       await admitPeer(peerId, data.pubkey, data.username)
+    } else if (currentRoomConfig?.join_requestable === false) {
+      sendToPeer(peerId, {
+        type: 'join_rejected',
+        reason: 'join_requests_disabled',
+        roomCode: currentRoomCode,
+        pubkey: getIdentity()?.pubkey,
+        username: getIdentity()?.username
+      })
+      return
     } else {
       const existingJoinProposal = pendingProposals.find(
         p => p.action === 'join' && p.payload?.pubkey === data.pubkey && !p.resolved
@@ -2145,6 +2166,12 @@ async function handlePeerMessage(data, peerId) {
         if (typeof payload.threshold !== 'number' || payload.threshold < 0.5 || payload.threshold > 1.0) return
         if (currentRoomConfig?.vote_threshold !== payload.threshold) {
           configChanges.vote_threshold = payload.threshold
+        }
+        break
+      }
+      case 'toggle_join_requests': {
+        if (currentRoomConfig?.join_requestable !== payload.enabled) {
+          configChanges.join_requestable = payload.enabled
         }
         break
       }
@@ -2909,25 +2936,28 @@ async function wireEvents() {
               : 'You will be removed from this room. You will need to request to join again.'
           const ok = await confirm('Leave room?', msg)
           if (!ok) return
-          if (currentRoomCode === code) {
+          const wasCurrent = currentRoomCode === code
+          if (wasCurrent) {
             if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
             await leaveRoom()
+          }
+          await removeRoom(code)
+          if (wasCurrent) {
             currentRoomCode = null
             currentRoomConfig = null
-    knownPeers.clear()
-    peerPubkeys.clear()
-    pendingJoins.clear()
-    clearPeerKEMData()
-    pendingProposals = []
-    seenMessageIds.clear()
-    readReceipts.clear()
-    lastSentReadId = null
-    isApproved = true
-    const overlay = document.getElementById('approval-overlay')
+            knownPeers.clear()
+            peerPubkeys.clear()
+            pendingJoins.clear()
+            clearPeerKEMData()
+            pendingProposals = []
+            seenMessageIds.clear()
+            readReceipts.clear()
+            lastSentReadId = null
+            isApproved = true
+            const overlay = document.getElementById('approval-overlay')
             if (overlay) overlay.style.display = 'none'
             showHome()
           }
-          await removeRoom(code)
           const identity = getIdentity()
           if (identity) renderSidebar(identity, getRooms())
         }
@@ -3955,7 +3985,8 @@ function renderProposalFields() {
     governance: [
       { value: 'change_threshold', label: 'Change vote threshold' },
       { value: 'ban_proposals', label: 'Revoke proposal rights' },
-      { value: 'unban_proposals', label: 'Restore proposal rights' }
+      { value: 'unban_proposals', label: 'Restore proposal rights' },
+      { value: 'toggle_join_requests', label: 'Toggle join requests' }
     ]
   }
 
@@ -3999,6 +4030,9 @@ function renderPayloadFields() {
     case 'change_threshold':
       container.innerHTML = '<input type="number" id="proposal-threshold" class="input" placeholder="0.51" min="0.01" max="1.0" step="0.01" value="0.51" aria-label="Vote threshold">'
       break
+    case 'toggle_join_requests':
+      container.innerHTML = '<p class="dimmed" style="margin:8px 0">' + (currentRoomConfig?.join_requestable !== false ? 'Disable' : 'Enable') + ' join requests for this room. Members not on the allow list will be rejected immediately.</p>'
+      break
     default:
       container.innerHTML = ''
   }
@@ -4041,6 +4075,8 @@ function getProposalPayload(action) {
       if (isNaN(threshold) || threshold < 0.01 || threshold > 1.0) return null
       return { threshold }
     }
+    case 'toggle_join_requests':
+      return { enabled: !(currentRoomConfig?.join_requestable ?? true) }
     default:
       return {}
   }
@@ -4138,6 +4174,10 @@ async function applyProposal(proposal) {
       if (typeof payload.threshold !== 'number' || payload.threshold < 0.5 || payload.threshold > 1.0) break
       currentRoomConfig = await updateConfig(currentRoomCode, { vote_threshold: payload.threshold })
       toast(`Vote threshold changed to ${(payload.threshold * 100).toFixed(0)}%`, 'success')
+      break
+    case 'toggle_join_requests':
+      currentRoomConfig = await updateConfig(currentRoomCode, { join_requestable: payload.enabled })
+      toast(payload.enabled ? 'Join requests enabled' : 'Join requests disabled', 'success')
       break
     case 'kick': {
       const kickBanList = currentRoomConfig.ban_list || []

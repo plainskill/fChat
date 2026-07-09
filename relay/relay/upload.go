@@ -5,7 +5,9 @@ import (
 	"io"
 	"log"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -64,6 +66,24 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 		// Slink proxy: client passes its own Slink instance URL + API key;
 		// relay forwards server-side (bypasses browser CORS/CSRF limits).
 		if slinkURL := strings.TrimRight(r.Header.Get("X-Slink-Url"), "/"); slinkURL != "" {
+			// Validate the URL to prevent SSRF: must be HTTPS and not
+			// point at loopback, private, or link-local addresses.
+			parsed, err := url.Parse(slinkURL)
+			if err != nil || parsed.Scheme != "https" {
+				http.Error(w, "invalid slink url", http.StatusBadRequest)
+				return
+			}
+			ips, err := net.LookupIP(parsed.Hostname())
+			if err != nil {
+				http.Error(w, "cannot resolve slink url", http.StatusBadRequest)
+				return
+			}
+			for _, ip := range ips {
+				if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+					http.Error(w, "slink url not allowed", http.StatusBadRequest)
+					return
+				}
+			}
 			slinkKey := r.Header.Get("X-Slink-Key")
 			pr, pw := io.Pipe()
 			writer := multipart.NewWriter(pw)
@@ -92,7 +112,12 @@ func NewUploadHandler(allowedOrigins []string, usageKey string) http.HandlerFunc
 			if slinkKey != "" {
 				req.Header.Set("Authorization", "Bearer "+slinkKey)
 			}
-			client := &http.Client{Timeout: 120 * time.Second}
+			client := &http.Client{
+				Timeout: 120 * time.Second,
+				CheckRedirect: func(req *http.Request, via []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
 			resp, err := client.Do(req)
 			if err != nil {
 				log.Printf("slink proxy error: %v", err)

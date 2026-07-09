@@ -7,6 +7,57 @@ const PEER_RATE_LIMIT = { maxEvents: 30, windowMs: 5000 }
 const VOTE_RATE_LIMIT = { maxVotes: 15, windowMs: 10000 }
 const TIMESTAMP_TOLERANCE_MS = 120000
 
+// Proof-of-work for join_request anti-Sybil gating
+// 16 bits = ~65K hashes average to solve (~1s desktop), 1 hash to verify
+export const POW_BITS = 16
+const POW_YIELD_INTERVAL = 4096
+const encoder = new TextEncoder()
+
+// Test whether the top `bits` of a SHA-256 digest are zero.
+// Uses raw byte comparison to avoid expensive hex conversion in the hot loop.
+function powPrefixMatch(arr, bits) {
+  const fullBytes = bits >> 3
+  for (let i = 0; i < fullBytes; i++) {
+    if (arr[i] !== 0) return false
+  }
+  const remBits = bits & 7
+  if (remBits > 0) {
+    // top `remBits` bits of the next byte must be zero
+    if (arr[fullBytes] >= (1 << (8 - remBits))) return false
+  }
+  return true
+}
+
+function hashToHex(arr) {
+  return Array.from(new Uint8Array(arr))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+export async function solvePow(input, bits = POW_BITS) {
+  let nonce = 0
+  let iter = 0
+  while (true) {
+    const data = encoder.encode(input + ':' + nonce.toString(16))
+    const hashBuf = await crypto.subtle.digest('SHA-256', data)
+    const arr = new Uint8Array(hashBuf)
+    if (powPrefixMatch(arr, bits)) {
+      return { nonce, hash: hashToHex(arr) }
+    }
+    nonce++
+    iter++
+    if (iter % POW_YIELD_INTERVAL === 0) {
+      await new Promise(r => setTimeout(r, 0))
+    }
+  }
+}
+
+export async function checkPow(input, nonce, bits = POW_BITS) {
+  const data = encoder.encode(input + ':' + (typeof nonce === 'number' ? nonce.toString(16) : nonce))
+  const hashBuf = await crypto.subtle.digest('SHA-256', data)
+  return powPrefixMatch(new Uint8Array(hashBuf), bits)
+}
+
 const MAX_TRACKED_PEERS = 500
 const MAX_TRACKED_AUTHORS = 500
 
