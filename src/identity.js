@@ -460,18 +460,16 @@ export function setNostrOverride(enabled) {
 // wellorder) that rate-limit or block Trystero traffic.
 const DEFAULT_NOSTR_RELAYS = [
   'wss://purplerelay.com',
-  'wss://relay.nostrdice.com',
-  'wss://strfry.openhoofd.nl',
-  'wss://talon.quest',
   'wss://nostr.data.haus',
-  'wss://koru.bitcointxoko.org',
   'wss://relay.artio.inf.unibe.ch',
-  'wss://nostr.vulpem.com',
-  'wss://chorus.pjv.me',
   'wss://nostr.islandarea.net',
   'wss://relay.froth.zone',
+  'wss://nostr.vulpem.com',
   'wss://relay.agorist.space'
 ]
+// (Removed 2026-12: relay.nostrdice.com, strfry.openhoofd.nl, talon.quest,
+// koru.bitcointxoko.org, chorus.pjv.me — all dead/unreachable, flooding
+// consoles with WebSocket errors and slowing peer discovery.)
 
 export function getTorrentOverride() {
   const stored = localStorage.getItem(TORRENT_OVERRIDE_KEY)
@@ -483,8 +481,9 @@ export function setTorrentOverride(enabled) {
 }
 
 const DEFAULT_TORRENT_TRACKERS = [
-  'wss://tracker.openwebtorrent.com',
-  'wss://tracker.webtorrent.dev'
+  'wss://tracker.webtorrent.dev',
+  'wss://tracker.files.fm',
+  'wss://tracker.openwebtorrent.com'
 ]
 
 export function getTorrentTrackers() {

@@ -1592,13 +1592,11 @@ async function handlePeerMessage(data, peerId) {
       if (!sigValid) return
     }
     if (data.pubkey) {
-      const oldPeerId = [...peerPubkeys.entries()].find(([_, pk]) => pk === data.pubkey)?.[0]
-      if (oldPeerId && oldPeerId !== peerId) {
-        peerPubkeys.delete(oldPeerId)
-        pendingJoins.delete(oldPeerId)
-        deletePeerKEMPublicKey(oldPeerId)
-        peerGuard.cleanupPeer(oldPeerId, data.pubkey)
-      }
+      // Do NOT collapse other peerIds for this pubkey: the same peer is
+      // reachable over two transports (nostr + torrent) with distinct
+      // peerIds, and targeted messages (e.g. join_approved) may arrive
+      // on either. Deleting the previous binding made approval delivery
+      // depend on which transport happened to map last.
       peerPubkeys.set(peerId, data.pubkey)
       knownPeers.set(data.pubkey, { pubkey: data.pubkey, username: data.username ? String(data.username).slice(0, 64) : null })
     }
@@ -2215,7 +2213,6 @@ async function handlePeerMessage(data, peerId) {
             for (const [pid, pk] of peerPubkeys) {
               if (pk === proposal.payload.pubkey) {
                 await sendSignedControl(pid, 'join_rejected', { reason: 'vote_failed' })
-                break
               }
             }
           }
@@ -4343,7 +4340,6 @@ async function handleVote(proposalId, approve) {
       for (const [pid, pk] of peerPubkeys) {
         if (pk === proposal.payload.pubkey) {
           await sendSignedControl(pid, 'join_rejected', { reason: 'vote_failed' })
-          break
         }
       }
     }
@@ -4466,7 +4462,6 @@ async function applyProposal(proposal) {
     for (const [pid, pk] of peerPubkeys) {
       if (pk === payload.pubkey) {
         await admitPeer(pid, payload.pubkey, payload.username || pubKeyShort(payload.pubkey))
-        break
       }
     }
   }

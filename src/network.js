@@ -49,6 +49,25 @@ const BACKOFF_DELAY = 10000
 
 const APP_ID = 'fchat-v0.2'
 
+// Fallback signaling defaults when the user disables custom signaling.
+// Mirrors identity.js's curated lists (verified reachable, accept
+// Trystero ephemeral signaling events; excludes big social relays that
+// rate-limit/block them, and dead relays that spam the console).
+const DEFAULT_NOSTR_RELAYS = [
+  'wss://purplerelay.com',
+  'wss://nostr.data.haus',
+  'wss://relay.artio.inf.unibe.ch',
+  'wss://nostr.islandarea.net',
+  'wss://relay.froth.zone',
+  'wss://nostr.vulpem.com',
+  'wss://relay.agorist.space'
+]
+const DEFAULT_TORRENT_TRACKERS = [
+  'wss://tracker.webtorrent.dev',
+  'wss://tracker.files.fm',
+  'wss://tracker.openwebtorrent.com'
+]
+
 const DEFAULT_STUN_SERVERS = [
   'stun:stun.l.google.com:19302',
   'stun:stun.cloudflare.com:3478',
@@ -228,8 +247,9 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
     try {
       const trysteroNostr = await import('@trystero-p2p/nostr')
       const config = { appId: APP_ID, rtcConfig }
-      if (customNostrRelays.length > 0) {
-        config.relayConfig = { urls: customNostrRelays, redundancy: Math.min(customNostrRelays.length, 6) }
+      {
+        const urls = customNostrRelays.length > 0 ? customNostrRelays : DEFAULT_NOSTR_RELAYS
+        config.relayConfig = { urls, redundancy: Math.min(urls.length, 6) }
       }
       nostrModuleRef = trysteroNostr
       nostrRoom = trysteroNostr.joinRoom(config, topic)
@@ -259,9 +279,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
     try {
       const trysteroTorrent = await import('@trystero-p2p/torrent')
       const config = { appId: APP_ID, rtcConfig }
-      if (customTorrentTrackers.length > 0) {
-        config.relayConfig = { urls: customTorrentTrackers }
-      }
+      config.relayConfig = { urls: customTorrentTrackers.length > 0 ? customTorrentTrackers : DEFAULT_TORRENT_TRACKERS }
       torrentRoom = trysteroTorrent.joinRoom(config, topic)
       const adapted = adaptTrysteroRoom(torrentRoom)
       torrentSend = adapted.send
