@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
 import { sha256, secureRandomBytes } from './utils.js'
 import { sign as cryptoSign, getPrivateKey, getIdentity } from './identity.js'
 import { uint8ToBase64 } from './crypto.js'

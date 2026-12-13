@@ -1,7 +1,27 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
 const DB_NAME_PREFIX = 'fchat_'
 const DB_VERSION = 4
 const IDENTITY_DB = 'fchat_identity_store'
 const IDENTITY_STORE = 'keystore'
+
+// Track live connections so deletions can close them first (an open
+// connection blocks deleteDatabase forever and hangs leave/clear flows).
+const openConnections = new Set()
+function trackConnection(db) {
+  openConnections.add(db)
+  db.onversionchange = () => {
+    try { db.close() } catch {}
+    openConnections.delete(db)
+  }
+  return db
+}
+export function closeAllStorageConnections() {
+  for (const db of [...openConnections]) {
+    try { db.close() } catch {}
+    openConnections.delete(db)
+  }
+}
 
 function openDB(roomCode) {
   const name = DB_NAME_PREFIX + roomCode.toLowerCase()
@@ -43,7 +63,7 @@ function openDB(roomCode) {
         // since getIdentityEncryptionKey falls back to legacy random key
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => resolve(trackConnection(req.result))
     req.onerror = () => reject(req.error)
   })
 }
@@ -274,10 +294,30 @@ export async function getActiveProposals(roomCode) {
 
 export async function deleteRoomData(roomCode) {
   const name = DB_NAME_PREFIX + roomCode.toLowerCase()
+  for (const db of [...openConnections]) {
+    if (db.name === name) {
+      try { db.close() } catch {}
+      openConnections.delete(db)
+    }
+  }
+  return deleteDatabaseRetry(name)
+}
+
+// Delete a database, closing our connections and retrying if blocked by
+// another context's open connection.
+export function deleteDatabaseRetry(name, attempts = 5) {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.deleteDatabase(name)
-    req.onsuccess = () => resolve()
-    req.onerror = () => reject(req.error)
+    const attempt = (n) => {
+      const req = indexedDB.deleteDatabase(name)
+      req.onsuccess = () => resolve()
+      req.onerror = () => { if (n > 0) attempt(n - 1); else resolve() }
+      req.onblocked = () => {
+        if (n <= 0) return resolve()
+        closeAllStorageConnections()
+        setTimeout(() => attempt(n - 1), 50)
+      }
+    }
+    attempt(attempts)
   })
 }
 
@@ -391,7 +431,7 @@ async function getLegacyEncryptionKey() {
       }
     }
     req.onsuccess = async () => {
-      const db = req.result
+      const db = trackConnection(req.result)
       try {
         const tx = db.transaction(IDENTITY_STORE, 'readonly')
         const store = tx.objectStore(IDENTITY_STORE)

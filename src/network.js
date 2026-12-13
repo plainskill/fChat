@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
 import { getTorrentTrackers, getNostrRelays, getNostrOverride, getTorrentOverride, getStunServers, getStunOverride, getTurnServers, getTurnOverride } from './identity.js'
 import { enqueue as enqueueRelay, flush as flushRelayQueue, clear as clearRelayQueue, queueSize as getRelayQueueSize, initRelayQueue } from './relayQueue.js'
 import { signatureToDerBase64 } from './crypto.js'
@@ -149,6 +151,29 @@ export function getConnectionHealth() {
   }
 }
 
+// Adapt both Trystero APIs: <=0.24 makeAction() returned [send, onMessage]
+// and handlers received a bare peerId; >=0.27 returns an action object
+// {send(data,{target}), onMessage((data,ctx))} and join/leave handlers
+// receive context objects. Our bundled dependency is 0.27, but supporting
+// both keeps this resilient to either resolution.
+function adaptTrysteroRoom(room) {
+  const action = room.makeAction('msg')
+  let send, onMessage
+  if (Array.isArray(action)) {
+    ;[send, onMessage] = action
+  } else {
+    send = (data, peerId) => action.send(data, peerId ? { target: peerId } : undefined)
+    onMessage = (cb) => action.onMessage((data, ctx) => cb(data, ctx?.peerId))
+  }
+  const peerIdOf = (ctx) => (typeof ctx === 'string' ? ctx : ctx?.peerId)
+  return {
+    send,
+    onMessage,
+    onPeerJoin: (cb) => room.onPeerJoin((ctx) => cb(peerIdOf(ctx))),
+    onPeerLeave: (cb) => room.onPeerLeave((ctx) => cb(peerIdOf(ctx)))
+  }
+}
+
 export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLeave, onReconnect) {
   selfId = crypto.randomUUID()
   onPeerMessageCb = onPeerMessage
@@ -191,17 +216,17 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
         config.relayConfig = { urls: customNostrRelays, redundancy: Math.min(customNostrRelays.length, 6) }
       }
       nostrRoom = trysteroNostr.joinRoom(config, topic)
-      const [send, onMessage] = nostrRoom.makeAction('msg')
-      nostrSend = send
-      onMessage(onPeerMessage)
+      const adapted = adaptTrysteroRoom(nostrRoom)
+      nostrSend = adapted.send
+      adapted.onMessage(onPeerMessage)
 
-      nostrRoom.onPeerJoin(peerId => {
+      adapted.onPeerJoin(peerId => {
         if (!connectedPeers.has(peerId)) {
           connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'nostr' })
           if (onPeerJoinCb) onPeerJoinCb(peerId)
         }
       })
-      nostrRoom.onPeerLeave(peerId => {
+      adapted.onPeerLeave(peerId => {
         connectedPeers.delete(peerId)
         if (onPeerLeaveCb) onPeerLeaveCb(peerId)
       })
@@ -221,17 +246,17 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
         config.relayConfig = { urls: customTorrentTrackers }
       }
       torrentRoom = trysteroTorrent.joinRoom(config, topic)
-      const [send, onMessage] = torrentRoom.makeAction('msg')
-      torrentSend = send
-      onMessage(onPeerMessage)
+      const adapted = adaptTrysteroRoom(torrentRoom)
+      torrentSend = adapted.send
+      adapted.onMessage(onPeerMessage)
 
-      torrentRoom.onPeerJoin(peerId => {
+      adapted.onPeerJoin(peerId => {
         if (!connectedPeers.has(peerId)) {
           connectedPeers.set(peerId, { id: peerId, joinedAt: Date.now(), via: 'torrent' })
           if (onPeerJoinCb) onPeerJoinCb(peerId)
         }
       })
-      torrentRoom.onPeerLeave(peerId => {
+      adapted.onPeerLeave(peerId => {
         connectedPeers.delete(peerId)
         if (onPeerLeaveCb) onPeerLeaveCb(peerId)
       })

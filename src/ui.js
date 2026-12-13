@@ -1,4 +1,6 @@
-import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, escapeHtml } from './utils.js'
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
+import { $, $$, on, formatTime, pubKeyShort, formatRoomCode, escapeHtml, escapeAttr } from './utils.js'
 import { setAccentColor, getCustomAccents, addCustomAccent } from './identity.js'
 
 export function detectImageMime(b64) {
@@ -31,7 +33,7 @@ function avatarHTML(pubkey, name, size = 28) {
   const color = avatarColor(pubkey)
   const initial = avatarInitial(name)
   const cls = size <= 24 ? 'msg-avatar' : size <= 28 ? 'sidebar-user-avatar' : 'sidebar-room-avatar'
-  return `<div class="${cls}" style="background:linear-gradient(135deg,${color},color-mix(in srgb,${color} 80%,var(--text)));width:${size}px;height:${size}px;font-size:${Math.round(size * .42)}px">${initial}</div>`
+  return `<div class="${cls}" style="background:linear-gradient(135deg,${color},color-mix(in srgb,${color} 80%,var(--text)));width:${size}px;height:${size}px;font-size:${Math.round(size * .42)}px">${escapeHtml(initial)}</div>`
 }
 
 export { avatarColor, avatarHTML }
@@ -40,7 +42,7 @@ export function usernameHTML(pubkey, username, knownPeers) {
   const name = username || knownPeers?.get(pubkey)?.username || null
   const short = pubKeyShort(pubkey)
   const displayName = name ? `${name} (${short})` : short
-  return `${avatarHTML(pubkey, displayName, 20)}<span class="msg-author" data-pubkey="${pubkey}" style="color:${avatarColor(pubkey)}">${escapeHtml(displayName)}</span>`
+  return `${avatarHTML(pubkey, displayName, 20)}<span class="msg-author" data-pubkey="${escapeAttr(pubkey)}" style="color:${avatarColor(pubkey)}">${escapeHtml(displayName)}</span>`
 }
 
 export function showView(name) {
@@ -92,6 +94,11 @@ export function hideModal(id) {
   if (!overlay) return
   overlay.classList.add('leaving')
   releaseFocusTrap()
+  // Notify listeners (e.g. upload-choice) and resolve a pending confirm
+  // as cancelled: Escape/backdrop dismissal previously left awaiting
+  // flows hanging forever.
+  overlay.dispatchEvent(new CustomEvent('fchat:modal-dismissed', { detail: id }))
+  if (id === 'confirm' && _confirmCb) { const cb = _confirmCb; _confirmCb = null; cb(false) }
   setTimeout(() => {
     overlay.classList.remove('active', 'leaving')
   }, ANIM_EXIT)
@@ -377,7 +384,7 @@ export function updateReadRails(messages, identity, readReceipts, knownPeers) {
     rail.className = 'msg-read-rail'
     if (isSelf) rail.dataset.self = ''
     const allPubkeys = readers.map(r => r.pubkey).join(',')
-    rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${first.pubkey}" data-read-all-pubkeys="${escapeHtml(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
+    rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${escapeAttr(first.pubkey)}" data-read-all-pubkeys="${escapeAttr(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
     existingEl.insertBefore(rail, existingEl.firstChild)
   }
 }
@@ -504,7 +511,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers, inc
         header.innerHTML = `
           ${avatarHTML(msg.author, username || pubKeyShort(msg.author), 24)}
           <div class="msg-group-meta">
-            <span class="msg-author" data-pubkey="${msg.author}" style="color:${avatarColor(msg.author)}">${escapeHtml(authorName)}</span>
+            <span class="msg-author" data-pubkey="${escapeAttr(msg.author)}" style="color:${avatarColor(msg.author)}">${escapeHtml(authorName)}</span>
             <span class="msg-time-inline">${formatTime(msg.ts)}</span>
           </div>
         `
@@ -647,7 +654,7 @@ export function renderMessages(messages, identity, readReceipts, knownPeers, inc
         rail.className = 'msg-read-rail'
         if (isSelf) rail.dataset.self = ''
         const allPubkeys = readers.map(r => r.pubkey).join(',')
-        rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${first.pubkey}" data-read-all-pubkeys="${escapeHtml(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
+        rail.innerHTML = `<div class="msg-read-pill" data-read-pubkey="${escapeAttr(first.pubkey)}" data-read-all-pubkeys="${escapeAttr(allPubkeys)}"><div class="msg-read-avatar" style="background:${avatarColor(first.pubkey)}">${avatarInitial(firstName)}</div>${extra > 0 ? `<span class="msg-read-pill-count">+${extra}</span>` : ''}</div>`
         existingEl.insertBefore(rail, existingEl.firstChild)
       }
     }
@@ -679,7 +686,7 @@ export function renderMembers(members, identity, status = {}) {
     const badges = []
     if (isMuted) badges.push('<span class="member-badge badge-muted">muted</span>')
     if (isProposalBanned) badges.push('<span class="member-badge badge-propban">no proposals</span>')
-    return `<div class="member-item" data-pubkey="${m.pubkey}" style="cursor:pointer;--i:${i}" tabindex="0" role="button" aria-label="Copy public key for ${escapeHtml(displayName)}">
+    return `<div class="member-item" data-pubkey="${escapeAttr(m.pubkey)}" style="cursor:pointer;--i:${i}" tabindex="0" role="button" aria-label="Copy public key for ${escapeAttr(displayName)}">
       ${avatarHTML(m.pubkey, username || pubKeyShort(m.pubkey), 24)}
       <div class="member-info">
         ${escapeHtml(displayName)}${isSelf ? ' <span class="member-you">(you)</span>' : ''}${badges.length ? ' ' + badges.join(' ') : ''}
@@ -729,6 +736,7 @@ let _confirmCb = null
 
 export function confirm(title, message) {
   return new Promise(resolve => {
+    if (_confirmCb) { const prev = _confirmCb; _confirmCb = null; prev(false) }
     _confirmCb = resolve
     $('#confirm-title').textContent = title
     $('#confirm-message').textContent = message
@@ -777,15 +785,17 @@ export function renderAccentPicker(currentAccent) {
   const customs = getCustomAccents().map(c => ({ name: c, color: c }))
   const all = [...presets, ...customs]
   
-  container.innerHTML = all.map(p => `
-    <div class="accent-swatch${p.color === currentAccent ? ' active' : ''}" 
-         data-accent="${p.color}" 
-         style="background:linear-gradient(135deg,${p.color},color-mix(in srgb,${p.color} 80%,var(--text)))" 
-         title="${p.name}" 
-         role="button" 
-         tabindex="0" 
-         aria-label="Accent color: ${p.name}"></div>
-  `).join('') + `
+  container.innerHTML = all.map(p => {
+    const safeColor = /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : '#888888'
+    return `
+    <div class="accent-swatch${p.color === currentAccent ? ' active' : ''}"
+         data-accent="${escapeAttr(safeColor)}"
+         style="background:linear-gradient(135deg,${safeColor},color-mix(in srgb,${safeColor} 80%,var(--text)))"
+         title="${escapeAttr(p.name)}"
+         role="button"
+         tabindex="0"
+         aria-label="Accent color: ${escapeAttr(p.name)}"></div>
+  `}).join('') + `
     <div class="accent-add" title="Add a color" role="button" tabindex="0" aria-label="Add a color">
       <input type="color" id="input-accent-custom" value="${currentAccent}" aria-label="Add a custom accent color">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -869,7 +879,7 @@ function showReadTooltip(pubkeys, anchorEl) {
     const username = known?.username || _readReceipts?.get(pk)?.username || null
     const shortKey = pubKeyShort(pk)
     const displayName = username ? `${username} (${shortKey})` : shortKey
-    return `<div class="msg-read-tooltip-row"><span class="msg-read-tooltip-name" style="color:${avatarColor(pk)}">${escapeHtml(displayName)}</span><span class="msg-read-tooltip-pubkey" data-copy-pubkey="${pk}">${pk}</span></div>`
+    return `<div class="msg-read-tooltip-row"><span class="msg-read-tooltip-name" style="color:${avatarColor(pk)}">${escapeHtml(displayName)}</span><span class="msg-read-tooltip-pubkey" data-copy-pubkey="${escapeAttr(pk)}">${escapeHtml(pk)}</span></div>`
   }).join('')
   document.body.appendChild(tip)
   const rect = anchorEl.getBoundingClientRect()

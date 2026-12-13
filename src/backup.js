@@ -1,5 +1,14 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
 import { getIdentity, getRooms, getRelays, getRelayUsageKey, getAccentColor, getCustomAccents, getNostrOverride, getNostrRelays, getTorrentOverride, getTorrentTrackers, getStunOverride, getStunServers, getTurnOverride, getTurnServers, clearAllData, restoreIdentity, updateUsername, setRelays, setRelayUsageKey, setAccentColor, addCustomAccent, setNostrOverride, setNostrRelays, setTorrentOverride, setTorrentTrackers, setStunOverride, setStunServers, setTurnOverride, setTurnServers, addRoom, getPingEnabled, setPingEnabled } from './identity.js'
 import { getMessages, getConfig, getAllProposals, getResolvedProposals, getReadReceipts, saveMessages, saveConfig, saveProposal, saveResolvedProposalId, saveReadReceipt, saveMessage, getVoteRecords } from './storage.js'
+import { validateMnemonic } from './bip39.js'
+import { importFromMnemonic, exportKeyJWK, getPubKeyHex } from './crypto.js'
+
+// Bounds against gzip bombs / oversized picks: a small compressed file
+// must not be able to expand into an unbounded decompressed buffer.
+const MAX_COMPRESSED_BYTES = 256 * 1024 * 1024
+const MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024
 
 const BACKUP_VERSION = 1
 
@@ -116,7 +125,34 @@ export async function importBackup(uint8arr, password = null) {
   return { scope: payload.scope, data, ts: payload.ts }
 }
 
+async function validateBackupData(data) {
+  if (!data || typeof data !== 'object') throw new Error('Invalid backup: not an object')
+  const id = data.identity
+  if (!id || !Array.isArray(id.mnemonic)) throw new Error('Invalid backup: missing identity')
+  if (!(await validateMnemonic(id.mnemonic))) throw new Error('Invalid backup: identity mnemonic fails checksum')
+  // The mnemonic must derive to the claimed pubkey — a mismatched backup
+  // would otherwise wipe the current profile and restore a wrong identity.
+  const kp = await importFromMnemonic(id.mnemonic)
+  const derived = getPubKeyHex(await exportKeyJWK(kp.publicKey))
+  if (id.pubkey && derived.toLowerCase() !== String(id.pubkey).toLowerCase()) {
+    throw new Error('Invalid backup: identity pubkey does not match mnemonic')
+  }
+  if (data.rooms !== undefined && !Array.isArray(data.rooms)) throw new Error('Invalid backup: rooms must be an array')
+  for (const room of (data.rooms || [])) {
+    if (!room || typeof room.code !== 'string' || !room.code) throw new Error('Invalid backup: room entry missing code')
+  }
+  if (data.roomsData !== undefined) {
+    if (!data.roomsData || typeof data.roomsData !== 'object') throw new Error('Invalid backup: roomsData must be an object')
+    for (const roomData of Object.values(data.roomsData)) {
+      if (roomData?.messages !== undefined && !Array.isArray(roomData.messages)) throw new Error('Invalid backup: messages must be an array')
+    }
+  }
+}
+
 export async function restoreBackup(data) {
+  // Validate fully BEFORE wiping anything: previously a corrupt backup
+  // destroyed the current profile first and then failed to restore.
+  await validateBackupData(data)
   await clearAllData()
 
   await restoreIdentity(data.identity.mnemonic)
@@ -232,6 +268,7 @@ async function gzip(uint8arr) {
 }
 
 async function gunzip(uint8arr) {
+  if (uint8arr.length > MAX_COMPRESSED_BYTES) throw new Error('Backup file too large')
   const ds = new DecompressionStream('gzip')
   const writer = ds.writable.getWriter()
   const reader = ds.readable.getReader()
@@ -242,8 +279,9 @@ async function gunzip(uint8arr) {
   while (true) {
     const { value, done } = await reader.read()
     if (done) break
-    chunks.push(value)
     totalLen += value.length
+    if (totalLen > MAX_DECOMPRESSED_BYTES) throw new Error('Backup decompressed size exceeds limit')
+    chunks.push(value)
   }
   const result = new Uint8Array(totalLen)
   let offset = 0
@@ -275,7 +313,8 @@ export function downloadBackup(uint8arr) {
   const d = new Date().toISOString().slice(0, 10)
   a.download = `fchat-backup-${d}.json.gz`
   a.click()
-  URL.revokeObjectURL(url)
+  // Delay revocation: immediate revoke can race the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
 export function pickBackupFile() {
@@ -286,6 +325,10 @@ export function pickBackupFile() {
     input.onchange = () => {
       const file = input.files[0]
       if (!file) return resolve(null)
+      if (file.size > MAX_COMPRESSED_BYTES) {
+        console.warn('Backup file too large:', file.size)
+        return resolve(null)
+      }
       const reader = new FileReader()
       reader.onload = () => resolve(new Uint8Array(reader.result))
       reader.onerror = () => resolve(null)

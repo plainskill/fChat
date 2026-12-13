@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 

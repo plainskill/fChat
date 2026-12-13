@@ -1,4 +1,4 @@
-import { describe, it, before, beforeEach, afterEach } from 'node:test'
+import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import 'fake-indexeddb'
 import { webcrypto } from 'node:crypto'
@@ -8,17 +8,6 @@ if (!globalThis.crypto?.subtle) globalThis.crypto = webcrypto
 import { sha256, normalizeRoomCode, formatRoomCode, pubKeyShort, generateRoomCode } from '../src/utils.js'
 import { tallyVotes } from '../src/voting.js'
 
-async function deleteFChatDatabases() {
-  const dbs = await globalThis.indexedDB.databases?.() || []
-  for (const db of dbs) {
-    if (db.name?.startsWith('fchat_')) {
-      await new Promise(resolve => {
-        const req = globalThis.indexedDB.deleteDatabase(db.name)
-        req.onsuccess = req.onerror = () => resolve()
-      })
-    }
-  }
-}
 
 describe('utils - sha256', () => {
   it('produces consistent hex output', async () => {

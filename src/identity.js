@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
 import { generateMnemonic, validateMnemonic, wordsFromInput } from './bip39.js'
 import { generateKeyPair, importFromMnemonic, importFromJWK, exportKeyJWK, getPubKeyHex, sign as cryptoSign, signatureToBase64 } from './crypto.js'
 import { pubKeyShort } from './utils.js'
@@ -348,22 +350,40 @@ export async function setRelayUsageKey(url, key) {
 }
 
 export async function clearAllData() {
+  // Capture room codes BEFORE wiping localStorage (needed for the
+  // fallback DB-name list below).
+  const knownDbNames = new Set(['fchat_identity_store', 'fchat_e2ee_store', 'fchat_kem_store'])
+  try {
+    for (const r of getRooms()) {
+      if (r.code) knownDbNames.add('fchat_' + String(r.code).toLowerCase())
+    }
+  } catch {}
   const fchatKeys = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (key && key.startsWith('fchat_')) fchatKeys.push(key)
+    if (key && key.startsWith('fchat_')) {
+      fchatKeys.push(key)
+      const voted = key.match(/^fchat_voted_([A-Za-z0-9]+)$/)
+      if (voted) knownDbNames.add('fchat_' + voted[1].toLowerCase())
+    }
   }
   fchatKeys.forEach(k => { try { localStorage.removeItem(k) } catch {} })
   try { sessionStorage.clear() } catch {}
+  // Close our own open connections first, or every delete below blocks.
   try {
-    const dbs = await (indexedDB.databases?.() || Promise.resolve([]))
-    const deletions = dbs
-      .filter(db => db.name?.startsWith('fchat_'))
-      .map(db => new Promise(resolve => {
-        const req = indexedDB.deleteDatabase(db.name)
-        req.onsuccess = req.onerror = () => resolve()
-      }))
-    await Promise.all(deletions)
+    const [{ closeAllStorageConnections, deleteDatabaseRetry }, { closeAllE2EEConnections }] = await Promise.all([
+      import('./storage.js'),
+      import('./e2ee.js')
+    ])
+    closeAllStorageConnections()
+    closeAllE2EEConnections()
+    try {
+      const dbs = await (indexedDB.databases?.() || Promise.resolve([]))
+      for (const db of dbs) if (db.name?.startsWith('fchat_')) knownDbNames.add(db.name)
+    } catch {}
+    // Fallback list covers browsers without indexedDB.databases(), where
+    // the old code silently left every database behind.
+    await Promise.all([...knownDbNames].map(name => deleteDatabaseRetry(name)))
   } catch {}
   try {
     if (caches) {

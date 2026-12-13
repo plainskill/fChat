@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 plainskill
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js'
 import { extract, expand } from '@noble/hashes/hkdf.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -16,6 +18,22 @@ const KEM_DB_VERSION = 1
 
 let sessionKEMKeyPairs = new Map()
 
+const e2eeConnections = new Set()
+function trackE2EEConnection(db) {
+  e2eeConnections.add(db)
+  db.onversionchange = () => {
+    try { db.close() } catch {}
+    e2eeConnections.delete(db)
+  }
+  return db
+}
+export function closeAllE2EEConnections() {
+  for (const db of [...e2eeConnections]) {
+    try { db.close() } catch {}
+    e2eeConnections.delete(db)
+  }
+}
+
 function openE2EEDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(E2EE_DB, E2EE_DB_VERSION)
@@ -25,7 +43,7 @@ function openE2EEDB() {
         db.createObjectStore(E2EE_STORE, { keyPath: 'roomCode' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => resolve(trackE2EEConnection(req.result))
     req.onerror = () => reject(req.error)
   })
 }
@@ -39,7 +57,7 @@ function openKEMDB() {
         db.createObjectStore(KEM_KEYPAIRS_STORE, { keyPath: 'roomCode' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => resolve(trackE2EEConnection(req.result))
     req.onerror = () => reject(req.error)
   })
 }
@@ -434,14 +452,21 @@ export async function clearAllE2EEData() {
   roomKeyVersionCache.clear()
   sessionKEMKeyPairs.clear()
   peerKEMPublicKeys.clear()
-  return new Promise((resolve) => {
-    const req1 = indexedDB.deleteDatabase(E2EE_DB)
-    const req2 = indexedDB.deleteDatabase(KEM_KEYPAIRS_DB)
-    let done = 0
-    const check = () => { if (++done === 2) resolve() }
-    req1.onsuccess = req1.onerror = check
-    req2.onsuccess = req2.onerror = check
+  closeAllE2EEConnections()
+  const del = (name) => new Promise((resolve) => {
+    let attempts = 5
+    const attempt = () => {
+      const req = indexedDB.deleteDatabase(name)
+      req.onsuccess = req.onerror = () => resolve()
+      req.onblocked = () => {
+        if (attempts-- <= 0) return resolve()
+        closeAllE2EEConnections()
+        setTimeout(attempt, 50)
+      }
+    }
+    attempt()
   })
+  await Promise.all([del(E2EE_DB), del(KEM_KEYPAIRS_DB)])
 }
 
 // --- Migration: re-encrypt all E2EE data when storage key changes ---
