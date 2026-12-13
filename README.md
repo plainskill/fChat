@@ -5,13 +5,12 @@ Chat built with decentralized leadership in mind. No more evil admins. No more 1
 ## Building
 
 ```sh
-# Client only
-node build.mjs
-
-# Client + relay (requires Go)
-node build.mjs --dev   # dev build (sourcemap, no relay)
-node build.mjs         # production build (minified + relay binary)
+node build.mjs --dev   # dev build (client only, inline sourcemap)
+node build.mjs         # production build (minified client + relay binary; requires Go for the relay)
 ```
+
+Everything is bundled from lockfile-pinned npm dependencies into the
+single `dist/index.html` — no runtime CDN imports.
 
 Output goes to `dist/`:
 - `dist/index.html` — the client (single-file SPA)
@@ -19,7 +18,7 @@ Output goes to `dist/`:
 
 ## Running the Relay
 
-The relay is a WebSocket server that stores messages for offline peers.
+The relay is a WebSocket server that stores messages for offline peers. Storage is per-recipient: a message is stored for the pubkeys subscribed **at send time**, so a peer that was not subscribed when a message was sent cannot retrieve it via relay sync later.
 
 ### Quick start
 
@@ -40,6 +39,9 @@ Listens on `:8080` with open access (no usage key).
 | `-msg-rate` | `1.0` | Messages/second per client |
 | `-msg-burst` | `10` | Burst allowance per client |
 | `-allowed-origins` | (empty) | CORS origins (empty = allow all) |
+| `-max-conns` | `0` (unlimited) | Max concurrent connections |
+| `-trusted-proxies` | `0` | Trusted reverse proxies (enables `X-Forwarded-For` trust) |
+| `-tls-cert` / `-tls-key` | (empty) | TLS certificate/key for standalone HTTPS/WSS (must be set together) |
 
 ### Examples
 
@@ -71,15 +73,33 @@ When connected, the relay stores messages and delivers them to offline peers whe
 The relay uses a simple challenge-auth protocol:
 
 1. Client connects → server sends `{ "type": "challenge", "nonce": "<hex>" }`
-2. Client signs the nonce with their P-256 key → sends `{ "type": "auth", "pubkey": "<hex>", "sig": "<base64url>", "nonce": "<hex>", "username": "...", "usageKey": "..." }`
-3. Server verifies signature → sends `{ "type": "auth_ok" }` or `{ "type": "auth_fail", "reason": "..." }`
+2. Client signs the domain-separated nonce (see below) with their P-256 key → sends `{ "type": "auth", "pubkey": "<hex>", "sig": "<base64url>", "nonce": "<hex>", "username": "...", "usageKey": "..." }`
+3. Server verifies signature → sends `{ "type": "auth_ok" }` or `{ "type": "auth_fail", "reason": "..." }` (failed attempts rotate the nonce; the connection is dropped after 5)
 4. Authenticated client sends `{ "type": "subscribe", "roomId": "<id>" }`
-5. Server sends stored messages as `{ "type": "sync_response", "roomId": "<id>", "messages": [...] }`
-6. Client sends `{ "type": "message", "message": { ... } }` → server broadcasts to other room subscribers
-7. Client can request sync with `{ "type": "sync_request", "roomId": "<id>", "since": <timestamp> }`
+5. To fetch stored messages the client then sends `{ "type": "sync_request", "roomId": "<id>", "since": <timestamp> }` — subscribing alone does not send history. The server replies `{ "type": "sync_response", "roomId": "<id>", "messages": [...] }` (oldest first, capped at 1000).
+6. Client sends `{ "type": "message", "message": { ... } }` → server broadcasts `{ "type": "message", "roomId": "<id>", "from": "<sender pubkey>", "message": { ... } }` to other room subscribers and stores the message for current subscribers.
+
+Signature format: the client signs the domain-separated string
+`fchat-relay-auth-v1\n<nonce>` (not the bare nonce). The signature is
+ECDSA P-256 over SHA-256 of that string, encoded either as DER or as raw
+P1363 `r||s`, base64url; `s` must be in the low half of the curve order,
+and the pubkey must be canonical lowercase 128-char hex (`x||y`).
+
+Other relay endpoints: `GET /` (service info), `GET /health` (`ok`),
+`POST /upload` (file proxy; see the relay source). Message types also
+include `read_receipt`, `read_receipt_request`, `unsubscribe`, and
+`rate_limited`.
 
 ### Building from source
 
 ```sh
 cd relay && go build -o ../dist/fchat-relay .
 ```
+
+## License
+
+AGPL-3.0-or-later — see `LICENSE`.
+
+## Upgrading
+
+v0.2.0 changed wire signatures (chat/vote/proposal/read-receipt signatures now bind the room code, relay auth is domain-separated and DER/low-S, control messages require signatures from the verified peer identity). Clients and relays must be upgraded together; messages signed under the old format will not verify and are dropped on sync.

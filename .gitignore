@@ -3,3 +3,6 @@ dist/
 .lcm/
 .reasonix
 .catalyst-code
+relay.db*
+/fchat-relay
+coverage/

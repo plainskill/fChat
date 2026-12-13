@@ -10,12 +10,19 @@
     "test": "node --test test/*.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.24.0",
+    "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.2.5"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.0",
     "@noble/post-quantum": "^0.6.1",
-    "dompurify": "^3.4.5",
-    "marked": "^18.0.4"
+    "@trystero-p2p/nostr": "^0.27.0",
+    "@trystero-p2p/torrent": "^0.27.0",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.1"
+  },
+  "license": "AGPL-3.0-or-later",
+  "engines": {
+    "node": ">=20"
   }
 }

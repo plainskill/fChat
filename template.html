@@ -6,7 +6,7 @@
 <title>fChat</title>
 <meta name="description" content="Decentralized chat with democratic governance">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src *; img-src 'self' data: https:; script-src 'self' https://esm.sh 'unsafe-inline' 'unsafe-eval'; worker-src 'self' blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' wss: https: ws://localhost:* ws://127.0.0.1:*; img-src 'self' data: https:; script-src 'self' 'sha256-__FCHAT_SCRIPT_HASH__'; worker-src 'self' blob:">
 <style>
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 *,*::before,*::after{text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased}
@@ -749,7 +749,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
               </div>
             </div>
             <div id="secretcode-disabled-ui" style="display:none">
-              <p class="hint" style="color:var(--text-muted)">⚪ Not protected — data encrypted with recovery phrase</p>
+              <p class="hint" style="color:var(--text-muted)">⚪ Not protected — data is encrypted only with a device-local key in this browser profile. Anyone who can copy this profile can decrypt it; add a secret phrase to protect against offline copies.</p>
               <div class="input-row" style="margin-top:8px">
                 <input type="password" id="input-enable-secretcode" class="input" placeholder="New secret phrase…" maxlength="128" autocomplete="off">
                 <button id="btn-enable-secretcode" class="btn btn-primary btn-sm">Enable</button>
@@ -800,7 +800,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
             <input type="text" id="input-imgbb-key" class="input" placeholder="imgbb API key">
             <button id="btn-save-imgbb" class="btn btn-secondary btn-sm">Save</button>
           </div>
-          <hr style="margin:12px 0;border:0;border-top:1px solid var(--bc)">
+          <hr style="margin:12px 0;border:0;border-top:1px solid var(--border)">
           <p class="hint" style="margin-bottom:8px"><strong>Slink</strong> is a self-hosted image sharing service. Enter your instance URL and API key. To get an API key, sign in to your Slink instance, open your Profile, go to the <strong>API Keys</strong> tab, click <strong>Create API Key</strong>, and copy the key (shown only once). Images upload directly from your browser — no relay needed.</p>
           <div class="input-row" style="margin-bottom:6px">
             <input type="text" id="input-slink-url" class="input" placeholder="https://your-slink-instance.com">
@@ -1129,17 +1129,7 @@ select.input{cursor:pointer;appearance:none;background-image:url("data:image/svg
 
 <div id="toasts" class="toast-container" role="status" aria-live="assertive"></div>
 
-<script type="importmap">
-{
-  "imports": {
-    "trystero/torrent": "https://esm.sh/trystero@0.20.0/torrent",
-    "@trystero-p2p/nostr": "https://esm.sh/@trystero-p2p/nostr@0.24.0",
-    "@trystero-p2p/torrent": "https://esm.sh/@trystero-p2p/torrent@0.24.0",
-    "marked": "https://esm.sh/marked@18.0.4",
-    "dompurify": "https://esm.sh/dompurify@3.4.5"
-  }
-}
-</script>
+
 <script type="module">
 __FCHAT_BUNDLE__
 </script>
