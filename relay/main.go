@@ -28,6 +28,19 @@ func main() {
 	tlsKey := flag.String("tls-key", "", "TLS private key path (enables HTTPS/WSS)")
 	flag.Parse()
 
+	// Fail fast on misconfiguration instead of silently degrading
+	// (e.g. a negative burst would permanently deny every message, a
+	// non-positive max age would evict everything on the first tick).
+	if *msgRate < 0 || *msgBurst < 0 || *maxConns < 0 || *trustedProxies < 0 {
+		log.Fatalf("invalid limits: msg-rate/msg-burst/max-conns/trusted-proxies must be >= 0")
+	}
+	if *maxMsgAge <= 0 {
+		log.Fatalf("invalid -max-msg-age %v: must be > 0", *maxMsgAge)
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		log.Fatalf("-tls-cert and -tls-key must be set together (refusing to silently fall back to plaintext)")
+	}
+
 	storage, err := relay.NewStorage(*dbPath)
 	if err != nil {
 		log.Fatalf("failed to open database: %v", err)
@@ -35,8 +48,10 @@ func main() {
 	defer storage.Close()
 
 	var allowedOrigins []string
-	if *origins != "" {
-		allowedOrigins = strings.Split(*origins, ",")
+	for _, o := range strings.Split(*origins, ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			allowedOrigins = append(allowedOrigins, o)
+		}
 	}
 
 	hub := relay.NewHub(*usageKey, storage, *maxMsgAge, *msgRate, *msgBurst, *maxConns)
@@ -45,6 +60,14 @@ func main() {
 	handler := relay.NewWebSocketHandler(hub, allowedOrigins, *trustedProxies)
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Write([]byte("fChat relay\n\nWebSocket endpoint: /ws/\nHealth check:     /health\nUpload:           /upload\n"))
+	})
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
@@ -55,6 +78,10 @@ func main() {
 	server := &http.Server{
 		Addr:    *addr,
 		Handler: mux,
+		// Slow-loris protection for /upload and upgrade requests.
+		// IdleTimeout does not affect hijacked WebSocket connections.
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	useTLS := *tlsCert != "" && *tlsKey != ""
