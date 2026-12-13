@@ -611,29 +611,41 @@ export function setPingEnabled(v) {
 
 // --- Secretcode management ---
 
+export const MIN_SECRETCODE_LENGTH = 12
+
 export async function enableSecretcode(secretcode) {
   if (!currentIdentity) throw new Error('No identity')
-  if (!secretcode || secretcode.length < 4) throw new Error('Secret phrase must be at least 4 characters')
-  // Save old key for migration
+  if (!secretcode || secretcode.length < MIN_SECRETCODE_LENGTH) throw new Error('Secret phrase must be at least ' + MIN_SECRETCODE_LENGTH + ' characters')
+  // Save old key for migration / rollback
   const oldKey = await getIdentityEncryptionKey()
+  const wasEnabled = isSecretcodeEnabled()
   setSecretcodeEnabled(true)
   const salt = getSecretcodeSalt() || crypto.getRandomValues(new Uint8Array(16))
   if (!getSecretcodeSalt()) setSecretcodeSalt(salt)
   const newKey = await deriveStorageKey(secretcode, null)
   await setStorageKey(newKey)
-  // Re-encrypt identity with the new key
-  const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
-  const raw = localStorage.getItem(IDENTITY_KEY)
-  const data = raw ? JSON.parse(raw) : {}
-  data._enc = Array.from(encData.ct)
-  data._encIv = Array.from(encData.iv)
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
-  // Migrate E2EE data (room keys, KEM keypairs) to new key
-  await migrateE2EEData(oldKey, newKey)
+  try {
+    // Re-encrypt identity with the new key
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
+    const raw = localStorage.getItem(IDENTITY_KEY)
+    const data = raw ? JSON.parse(raw) : {}
+    data._enc = Array.from(encData.ct)
+    data._encIv = Array.from(encData.iv)
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+    // Migrate E2EE data (room keys, KEM keypairs) to new key
+    await migrateE2EEData(oldKey, newKey)
+  } catch (e) {
+    // Roll back: never leave a wrong/partial key installed, or new data
+    // gets encrypted under a key nobody can reproduce.
+    await setStorageKey(oldKey)
+    if (!wasEnabled) setSecretcodeEnabled(false)
+    throw e
+  }
 }
 
 export async function disableSecretcode(secretcode) {
   if (!currentIdentity) throw new Error('No identity')
+  const prevKey = await getIdentityEncryptionKey()
   // Verify the secretcode is correct by trying to decrypt
   const oldKey = await deriveStorageKey(secretcode, null)
   await setStorageKey(oldKey)
@@ -646,26 +658,37 @@ export async function disableSecretcode(secretcode) {
       const iv = new Uint8Array(data._encIv)
       await decryptFromStorage(ct, iv, 'identity')
     } catch {
+      // Restore the previously-active key: leaving the unverified
+      // candidate installed would encrypt new data under a wrong key.
+      await setStorageKey(prevKey)
       throw new Error('Incorrect secret phrase')
     }
   }
-  // Switch to legacy random key from IndexedDB
-  setSecretcodeEnabled(false)
-  clearSecretcodeState()
-  await setStorageKey(null)
-  const newKey = await getIdentityEncryptionKey()
-  await setStorageKey(newKey)
-  // Re-encrypt identity with the legacy key
-  const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
-  data._enc = Array.from(encData.ct)
-  data._encIv = Array.from(encData.iv)
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
-  // Migrate E2EE data to legacy key
-  await migrateE2EEData(oldKey, newKey)
+  try {
+    // Switch to legacy random key from IndexedDB
+    setSecretcodeEnabled(false)
+    clearSecretcodeState()
+    await setStorageKey(null)
+    const newKey = await getIdentityEncryptionKey()
+    await setStorageKey(newKey)
+    // Re-encrypt identity with the legacy key
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
+    data._enc = Array.from(encData.ct)
+    data._encIv = Array.from(encData.iv)
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+    // Migrate E2EE data to legacy key
+    await migrateE2EEData(oldKey, newKey)
+  } catch (e) {
+    await setStorageKey(prevKey)
+    setSecretcodeEnabled(true)
+    throw e
+  }
 }
 
 export async function changeSecretcode(oldSecretcode, newSecretcode) {
   if (!currentIdentity) throw new Error('No identity')
+  if (!newSecretcode || newSecretcode.length < MIN_SECRETCODE_LENGTH) throw new Error('New secret phrase must be at least ' + MIN_SECRETCODE_LENGTH + ' characters')
+  const prevKey = await getIdentityEncryptionKey()
   // Verify old secretcode
   const oldKey = await deriveStorageKey(oldSecretcode, null)
   await setStorageKey(oldKey)
@@ -677,20 +700,26 @@ export async function changeSecretcode(oldSecretcode, newSecretcode) {
       const iv = new Uint8Array(data._encIv)
       await decryptFromStorage(ct, iv, 'identity')
     } catch {
+      await setStorageKey(prevKey)
       throw new Error('Incorrect current secret phrase')
     }
   }
-  // Set new secretcode
-  setSecretcodeEnabled(true)
-  const salt = crypto.getRandomValues(new Uint8Array(16))
-  setSecretcodeSalt(salt)
-  const newKey = await deriveStorageKey(newSecretcode, null)
-  await setStorageKey(newKey)
-  // Re-encrypt identity
-  const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
-  data._enc = Array.from(encData.ct)
-  data._encIv = Array.from(encData.iv)
-  localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
-  // Migrate E2EE data to new key
-  await migrateE2EEData(oldKey, newKey)
+  try {
+    // Set new secretcode
+    setSecretcodeEnabled(true)
+    const salt = crypto.getRandomValues(new Uint8Array(16))
+    setSecretcodeSalt(salt)
+    const newKey = await deriveStorageKey(newSecretcode, null)
+    await setStorageKey(newKey)
+    // Re-encrypt identity
+    const encData = await encryptForStorage(JSON.stringify({ privateJwk: currentIdentity.privateJwk, mnemonic: currentIdentity.mnemonic }), 'identity')
+    data._enc = Array.from(encData.ct)
+    data._encIv = Array.from(encData.iv)
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify(data))
+    // Migrate E2EE data to new key
+    await migrateE2EEData(oldKey, newKey)
+  } catch (e) {
+    await setStorageKey(prevKey)
+    throw e
+  }
 }

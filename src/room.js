@@ -106,7 +106,7 @@ export async function createChatMessage(roomCode, text, configOverride = null) {
   }
 
   msg.id = await sha256(lastId + identity.pubkey + ts + idInput)
-  msg.sig = await signMessage(msg)
+  msg.sig = await signMessage(msg, roomCode)
   setLastMessageId(roomCode, msg.id)
   registerMessageId(roomCode, msg.id)
   recentMessages.push(msg.ts)
@@ -145,15 +145,17 @@ export async function createReadReceipt(roomCode, lastReadId) {
     ts,
     sig: ''
   }
-  const data = JSON.stringify({ type: receipt.type, reader: receipt.reader, lastReadId: receipt.lastReadId, ts: receipt.ts })
+  const data = JSON.stringify({ type: receipt.type, roomCode, reader: receipt.reader, lastReadId: receipt.lastReadId, ts: receipt.ts })
   receipt.sig = await cryptoSign(data)
   return receipt
 }
 
-async function signMessage(msg) {
+async function signMessage(msg, roomCode) {
   const pk = await getPrivateKey()
   if (!pk) return ''
-  const data = JSON.stringify({ type: msg.type, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
+  // roomCode binds the signature to this room (prevents cross-room replay
+  // of captured signed messages in unencrypted rooms).
+  const data = JSON.stringify({ type: msg.type, roomCode, id: msg.id, prev: msg.prev, author: msg.author, ts: msg.ts, content: msg.content })
   const sig = await cryptoSign(data)
   return sig
 }
@@ -175,7 +177,16 @@ export async function loadConfig(roomCode) {
 export async function updateConfig(roomCode, changes, _authSource) {
   const config = await getConfig(roomCode) || getDefaultConfig()
   for (const [key, value] of Object.entries(changes)) {
-    if (IMMUTABLE_FIELDS.has(key)) continue
+    if (IMMUTABLE_FIELDS.has(key)) {
+      // Bootstrap exception: creator may be set exactly once, when the
+      // stored config has none yet (room creation). Previously creator
+      // was silently dropped, leaving every room creator-less — which
+      // activated permissive authorization fallbacks elsewhere.
+      if (key === 'creator' && !config.creator && typeof value === 'string' && value) {
+        config.creator = value
+      }
+      continue
+    }
     if (!CONFIG_MERGE_WHITELIST.has(key)) {
       console.warn('Attempted to set unwhitelisted config key:', key)
       continue

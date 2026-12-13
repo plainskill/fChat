@@ -62,6 +62,25 @@ export function escapeHtml(s) {
   return d.innerHTML
 }
 
+// Escape a value for interpolation inside a double-quoted HTML attribute.
+// escapeHtml (via textContent) does NOT escape quotes, so it is unsafe in
+// attribute context — use this escort for data-* attributes carrying
+// peer-controlled strings.
+export function escapeAttr(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+// fChat P-256 pubkeys are 128-char hex (x||y). Anything else claiming to be
+// a pubkey is malformed and must never be stored/rendered as one.
+export function isValidPubkeyHex(s) {
+  return typeof s === 'string' && /^[0-9a-fA-F]{128}$/.test(s)
+}
+
 export function $(sel, el) { return (el || document).querySelector(sel) }
 export function $$(sel, el) { return [...(el || document).querySelectorAll(sel)] }
 

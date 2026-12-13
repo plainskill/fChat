@@ -29,16 +29,28 @@ export async function createProposal(roomCode, category, action, payload, speed 
     summary: formatProposalSummary(category, action, payload)
   }
 
-  const sig = await identitySign(JSON.stringify({ id, author: identity.pubkey, action, category, payload, threshold: proposal.threshold, expires: proposal.expires, speed, created: proposal.created }))
+  const sig = await identitySign(JSON.stringify({ id, roomCode, author: identity.pubkey, action, category, payload, threshold: proposal.threshold, expires: proposal.expires, speed, created: proposal.created }))
   proposal.sig = sig
 
   await saveProposal(roomCode, proposal)
   return proposal
 }
 
+export function dedupeVotes(votes) {
+  // One person, one vote: a duplicated signed vote object must count once,
+  // otherwise a proposer can replay a single captured "yes" to quorum.
+  const byVoter = new Map()
+  for (const v of votes || []) {
+    if (!v || !v.voter) continue
+    const prev = byVoter.get(v.voter)
+    if (!prev || (v.ts || 0) > (prev.ts || 0)) byVoter.set(v.voter, v)
+  }
+  return [...byVoter.values()]
+}
+
 export function tallyVotes(proposal, memberCount) {
   if (memberCount <= 0) memberCount = 1
-  const votes = proposal.votes || []
+  const votes = dedupeVotes(proposal.votes || [])
   const yesVotes = votes.filter(v => v.approve).length
   const noVotes = votes.length - yesVotes
   const totalVotes = votes.length

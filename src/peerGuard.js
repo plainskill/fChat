@@ -80,20 +80,24 @@ export function checkPeerEventRate(peerId) {
   if (peerId === 'relay') return true
   if (!peerEvents.has(peerId)) peerEvents.set(peerId, [])
   const events = peerEvents.get(peerId)
-  events.push(Date.now())
   pruneOld(events, PEER_RATE_LIMIT.windowMs)
+  // Do not record over-limit events: pushing unconditionally let a flooder
+  // grow the array without bound inside the window.
+  if (events.length >= PEER_RATE_LIMIT.maxEvents) return false
+  events.push(Date.now())
   enforceMapLimit(peerEvents, MAX_TRACKED_PEERS)
-  return events.length <= PEER_RATE_LIMIT.maxEvents
+  return true
 }
 
 export function checkChatRateLimit(pubkey, roomConfig) {
   const limit = roomConfig?.message_rate_limit || { count: 10, window_ms: 10000 }
   if (!authorChatEvents.has(pubkey)) authorChatEvents.set(pubkey, [])
   const events = authorChatEvents.get(pubkey)
-  events.push(Date.now())
   pruneOld(events, limit.window_ms)
+  if (events.length >= limit.count) return false
+  events.push(Date.now())
   enforceMapLimit(authorChatEvents, MAX_TRACKED_AUTHORS)
-  return events.length <= limit.count
+  return true
 }
 
 export function checkProposalCooldown(pubkey, roomConfig) {
@@ -110,10 +114,11 @@ export function checkProposalCooldown(pubkey, roomConfig) {
 export function checkVoteRateLimit(pubkey) {
   if (!authorVoteEvents.has(pubkey)) authorVoteEvents.set(pubkey, [])
   const events = authorVoteEvents.get(pubkey)
-  events.push(Date.now())
   pruneOld(events, VOTE_RATE_LIMIT.windowMs)
+  if (events.length >= VOTE_RATE_LIMIT.maxVotes) return false
+  events.push(Date.now())
   enforceMapLimit(authorVoteEvents, MAX_TRACKED_AUTHORS)
-  return events.length <= VOTE_RATE_LIMIT.maxVotes
+  return true
 }
 
 export function validateTimestamp(ts) {

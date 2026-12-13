@@ -158,7 +158,7 @@ export async function verify(publicKey, signature, data) {
   const buf = typeof data === 'string' ? encoder.encode(data) : data
   const sig = typeof signature === 'string' ? base64urlDecode(signature) : signature
   try {
-    return crypto.subtle.verify(
+    return await crypto.subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' }, publicKey, sig, buf
     )
   } catch (e) {
@@ -169,6 +169,36 @@ export async function verify(publicKey, signature, data) {
 
 export function signatureToBase64(sig) {
   return base64urlEncode(sig)
+}
+
+function bigintToMinimalBytes(v) {
+  if (v === 0n) return new Uint8Array([0])
+  let hex = v.toString(16)
+  if (hex.length % 2) hex = '0' + hex
+  const bytes = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return bytes[0] & 0x80 ? new Uint8Array([0, ...bytes]) : bytes
+}
+
+// rawToDer converts a WebCrypto P1363 signature (raw r||s, 64 bytes) to DER
+// SEQUENCE form with low-S normalization, as the Go relay requires.
+export function rawToDer(sigBytes) {
+  if (sigBytes.length !== 64) throw new Error('P1363 signature must be 64 bytes')
+  let r = BigInt('0x' + [...sigBytes.slice(0, 32)].map(b => b.toString(16).padStart(2, '0')).join(''))
+  let s = BigInt('0x' + [...sigBytes.slice(32)].map(b => b.toString(16).padStart(2, '0')).join(''))
+  if (s > N / 2n) s = N - s
+  const rb = bigintToMinimalBytes(r)
+  const sb = bigintToMinimalBytes(s)
+  const body = new Uint8Array(2 + rb.length + 2 + sb.length)
+  body[0] = 0x02; body[1] = rb.length; body.set(rb, 2)
+  body[2 + rb.length] = 0x02; body[3 + rb.length] = sb.length; body.set(sb, 4 + rb.length)
+  return new Uint8Array([0x30, body.length, ...body])
+}
+
+// signatureToDerBase64 converts a base64url raw signature to base64url DER
+// (low-S). Used for relay authentication, whose verifier is the Go server.
+export function signatureToDerBase64(sigB64) {
+  return base64urlEncode(rawToDer(base64urlDecode(sigB64)))
 }
 
 export async function encryptAES(key, plaintext) {

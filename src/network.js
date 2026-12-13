@@ -1,12 +1,14 @@
 import { getTorrentTrackers, getNostrRelays, getNostrOverride, getTorrentOverride, getStunServers, getStunOverride, getTurnServers, getTurnOverride } from './identity.js'
 import { enqueue as enqueueRelay, flush as flushRelayQueue, clear as clearRelayQueue, queueSize as getRelayQueueSize, initRelayQueue } from './relayQueue.js'
+import { signatureToDerBase64 } from './crypto.js'
 
 export let currentRoom = null
 export let connectedPeers = new Map()
 export let activeRelay = null
-let relayReconnectTimer = null
-let relayReconnectAttempts = 0
+const relayStates = new Set()
 let relayConnectionState = null
+const RELAY_CONNECT_TIMEOUT_MS = 10000
+const RELAY_MAX_FRAME_BYTES = 1024 * 1024
 
 const RELAY_RECONNECT_BASE = 500
 const RELAY_RECONNECT_MAX = 15000
@@ -15,6 +17,7 @@ let heartbeatTimer = null
 let reconnectTimer = null
 let isReconnecting = false
 let lastPeerActivity = Date.now()
+let everHadPeers = false
 let lastJoinedTopics = null
 let reconnectAttempts = 0
 let roomCode = null
@@ -27,7 +30,7 @@ const MAX_RAPID_RECONNECTS = 5
 const RAPID_RECONNECT_INTERVAL = 1000
 const BACKOFF_DELAY = 10000
 
-const APP_ID = 'fchat-v0.1'
+const APP_ID = 'fchat-v0.2'
 
 const DEFAULT_STUN_SERVERS = [
   'stun:stun.l.google.com:19302',
@@ -83,8 +86,11 @@ function startHeartbeat() {
     if (connectedPeers.size > 0) {
       lastPeerActivity = now
       reconnectAttempts = 0
+      everHadPeers = true
     }
-    if (connectedPeers.size === 0 && (now - lastPeerActivity) > 4000) {
+    // Solo rooms are legitimate (everything local); only churn-reconnect
+    // when we previously had peers and lost them all.
+    if (everHadPeers && connectedPeers.size === 0 && (now - lastPeerActivity) > 4000) {
       if (!isReconnecting && lastJoinedTopics) {
         if (reconnectAttempts >= MAX_RAPID_RECONNECTS) {
           if (!reconnectTimer) {
@@ -152,6 +158,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
   roomCode = code
   roomTopic = topic
   lastJoinedTopics = { code, topic }
+  everHadPeers = false
   lastPeerActivity = Date.now()
   stopHeartbeat()
   stopReconnect()
@@ -253,6 +260,7 @@ export async function leaveRoom() {
   stopReconnect()
   isReconnecting = false
   reconnectAttempts = 0
+  everHadPeers = false
   lastJoinedTopics = null
   roomCode = null
   roomTopic = null
@@ -319,8 +327,13 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
     signFn,
     usageKey,
     ws: null,
-    authenticated: false
+    authenticated: false,
+    attempts: 0,
+    timer: null,
+    closed: false,
+    _connectTimer: null
   }
+  relayStates.add(state)
   relayConnectionState = state
   initRelayQueue(
     (payload) => { if (activeRelay && activeRelay.readyState === WebSocket.OPEN) activeRelay.send(payload) },
@@ -329,18 +342,37 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
 
   return new Promise((resolve, reject) => {
     let settled = false
+    const settle = (fn, val) => {
+      if (settled) return
+      settled = true
+      if (state._connectTimer) { clearTimeout(state._connectTimer); state._connectTimer = null }
+      fn(val)
+    }
     try {
       const ws = new WebSocket(url)
       state.ws = ws
+      // A relay that accepts the socket but never challenges must not
+      // leave enterRoom awaiting forever.
+      state._connectTimer = setTimeout(() => {
+        try { ws.close() } catch {}
+        settle(reject, new Error('Relay connection timed out'))
+      }, RELAY_CONNECT_TIMEOUT_MS)
 
       ws.onmessage = (e) => {
+        // Bound work before parsing: oversized frames are dropped unparsed.
+        if (typeof e.data === 'string' && e.data.length > RELAY_MAX_FRAME_BYTES) return
         let data
         try { data = JSON.parse(e.data) } catch { return }
 
         if (data.type === 'challenge' && !state.authenticated) {
           const identity = state.getIdentity()
-          if (!identity) { ws.close(); if (!settled) { settled = true; reject(new Error('No identity')) } return }
-          state.signFn(data.nonce).then(sig => {
+          if (!identity) { try { ws.close() } catch {} settle(reject, new Error('No identity')); return }
+          // Domain-separated payload: the relay can no longer harvest a
+          // signature over a bare nonce for replay as another protocol
+          // message. Convert raw P1363 -> DER (low-S) for the Go verifier.
+          state.signFn('fchat-relay-auth-v1\n' + data.nonce).then(rawSig => {
+            let sig = rawSig
+            try { sig = signatureToDerBase64(rawSig) } catch {}
             const authMsg = {
               type: 'auth',
               pubkey: identity.pubkey,
@@ -350,23 +382,23 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
               usageKey: state.usageKey || ''
             }
             ws.send(JSON.stringify(authMsg))
-          })
+          }).catch(() => { try { ws.close() } catch {} })
           return
         }
 
         if (data.type === 'auth_ok') {
           state.authenticated = true
+          state.attempts = 0
           ws.send(JSON.stringify({ type: 'subscribe', roomId: state.roomCode }))
           activeRelay = ws
-          relayReconnectAttempts = 0
           flushRelayQueue()
-          if (!settled) { settled = true; resolve(ws) }
+          settle(resolve, ws)
           return
         }
 
         if (data.type === 'auth_fail') {
-          if (!settled) { settled = true; reject(new Error('Auth failed: ' + (data.reason || 'unknown'))) }
-          ws.close()
+          settle(reject, new Error('Auth failed: ' + (data.reason || 'unknown')))
+          try { ws.close() } catch {}
           return
         }
 
@@ -379,40 +411,46 @@ export function connectRelay(url, roomCode, onMessage, getIdentity, signFn, usag
         }
       }
 
-      ws.onopen = () => {}
-      ws.onerror = () => { if (!settled) { settled = true; reject(new Error('Relay connection failed')) } }
+      ws.onerror = () => settle(reject, new Error('Relay connection failed'))
       ws.onclose = () => {
         if (activeRelay === ws) activeRelay = null
-        if (state.authenticated && relayConnectionState === state) {
-          scheduleRelayReconnect()
+        if (state.authenticated && !state.closed) {
+          scheduleRelayReconnect(state)
         }
       }
     } catch (e) {
-      if (!settled) reject(e)
+      settle(reject, e)
     }
   })
 }
 
-function scheduleRelayReconnect() {
-  if (relayReconnectTimer || !relayConnectionState) return
-  const delay = Math.min(RELAY_RECONNECT_BASE * Math.pow(2, relayReconnectAttempts), RELAY_RECONNECT_MAX)
-  relayReconnectAttempts++
-  relayReconnectTimer = setTimeout(async () => {
-    relayReconnectTimer = null
-    const state = relayConnectionState
-    if (!state) return
+function scheduleRelayReconnect(state) {
+  if (!state || state.closed || state.timer || !relayStates.has(state)) return
+  const delay = Math.min(RELAY_RECONNECT_BASE * Math.pow(2, state.attempts), RELAY_RECONNECT_MAX)
+  state.attempts++
+  state.timer = setTimeout(async () => {
+    state.timer = null
+    if (state.closed || !relayStates.has(state)) return
     try {
       await connectRelay(state.url, state.roomCode, state.onMessage, state.getIdentity, state.signFn, state.usageKey)
-    } catch {}
+      relayStates.delete(state)
+    } catch {
+      scheduleRelayReconnect(state)
+    }
   }, delay)
 }
 
 export function disconnectRelay() {
+  for (const state of relayStates) {
+    state.closed = true
+    if (state.timer) { clearTimeout(state.timer); state.timer = null }
+    if (state._connectTimer) { clearTimeout(state._connectTimer); state._connectTimer = null }
+    if (state.ws) { try { state.ws.close() } catch {} }
+  }
+  relayStates.clear()
   relayConnectionState = null
-  if (relayReconnectTimer) { clearTimeout(relayReconnectTimer); relayReconnectTimer = null }
-  relayReconnectAttempts = 0
   clearRelayQueue()
-  if (activeRelay) { activeRelay.close(); activeRelay = null }
+  activeRelay = null
 }
 
 export function sendToRelay(data) {

@@ -12,6 +12,7 @@ describe('relayQueue', () => {
   beforeEach(() => {
     sent = []
     connected = false
+    clear()
     initRelayQueue(
       (payload) => sent.push(payload),
       () => connected
@@ -77,7 +78,7 @@ describe('relayQueue', () => {
     assert.equal(queueSize(), 0)
   })
 
-  it('handles send failure gracefully', () => {
+  it('requeues messages when send fails', () => {
     initRelayQueue(
       () => { throw new Error('boom') },
       () => true
@@ -85,15 +86,21 @@ describe('relayQueue', () => {
     enqueue('msg1')
     enqueue('msg2')
     flush()
+    // Failed sends are retained for the next flush, not silently dropped.
+    assert.equal(queueSize(), 2)
+    // And they deliver once the sender recovers.
+    initRelayQueue((payload) => sent.push(payload), () => true)
+    flush()
+    assert.deepEqual(sent, ['msg1', 'msg2'])
     assert.equal(queueSize(), 0)
   })
 
-  it('re-init resets queue', () => {
+  it('re-init preserves queue (reconnect must not wipe offline messages)', () => {
     enqueue('old')
     initRelayQueue(
       (p) => sent.push(p),
       () => connected
     )
-    assert.equal(queueSize(), 0)
+    assert.equal(queueSize(), 1)
   })
 })

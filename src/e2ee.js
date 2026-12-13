@@ -198,6 +198,10 @@ export async function decapsulateRoomKey(keyBundle, mySecretKey, roomCode) {
 }
 
 export async function initRoomKey(roomCode) {
+  // Never overwrite an existing key (a racing re-init would orphan every
+  // message encrypted under the first key, both being version 1).
+  const existing = await getRoomKey(roomCode)
+  if (existing) return existing
   const roomKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
   const rawKey = await crypto.subtle.exportKey('raw', roomKey)
   const version = 1
@@ -244,9 +248,23 @@ const roomKeyCache = new Map()
 
 async function saveRoomKeyData(roomCode, keyData) {
   const db = await openE2EEDB()
+  // Keyring: retain every version's raw key so messages encrypted under
+  // older versions stay decryptable after rotation. Previously only the
+  // latest key was stored, so rotation destroyed history decryption.
+  let keys = { [String(keyData.version)]: keyData.rawKey }
+  try {
+    const existing = await getRoomKeyData(roomCode)
+    if (existing) {
+      keys = { ...(existing.keys || {}), ...keys }
+      if (existing.rawKey && !keys[String(existing.version)]) {
+        keys[String(existing.version)] = existing.rawKey
+      }
+    }
+  } catch {}
   const enc = await encryptForStorage(JSON.stringify({
     rawKey: keyData.rawKey,
-    version: keyData.version
+    version: keyData.version,
+    keys
   }), 'room_key')
   return new Promise((resolve, reject) => {
     const tx = db.transaction(E2EE_STORE, 'readwrite')
@@ -281,6 +299,7 @@ async function getRoomKeyData(roomCode) {
             roomCode: result.roomCode,
             rawKey: parsed.rawKey,
             version: parsed.version,
+            keys: parsed.keys || { [String(parsed.version)]: parsed.rawKey },
             created: result.created || 0
           })
         } catch {
@@ -288,7 +307,7 @@ async function getRoomKeyData(roomCode) {
         }
       } else if (result.rawKey) {
         console.warn('Migrating legacy plaintext room key to encrypted storage')
-        const enc = await encryptForStorage(JSON.stringify({ rawKey: result.rawKey, version: result.version }), 'room_key')
+        const enc = await encryptForStorage(JSON.stringify({ rawKey: result.rawKey, version: result.version, keys: { [String(result.version)]: result.rawKey } }), 'room_key')
         const tx2 = db.transaction(E2EE_STORE, 'readwrite')
         tx2.objectStore(E2EE_STORE).put({
           roomCode, _enc: Array.from(enc.ct), _encIv: Array.from(enc.iv),
@@ -303,7 +322,25 @@ async function getRoomKeyData(roomCode) {
   })
 }
 
-export async function getRoomKey(roomCode) {
+const roomKeyVersionCache = new Map()
+
+export async function getRoomKey(roomCode, version) {
+  //_with version_: fetch that historical key from the keyring (used to
+  // decrypt messages encrypted before a rotation).
+  if (version !== undefined && version !== null) {
+    const cacheKey = roomCode + ':' + version
+    if (roomKeyVersionCache.has(cacheKey)) return roomKeyVersionCache.get(cacheKey)
+    const data = await getRoomKeyData(roomCode)
+    if (!data) return null
+    const rawArr = (data.keys && data.keys[String(version)])
+      || (version === data.version ? data.rawKey : null)
+    if (!rawArr) return null
+    const rawKey = new Uint8Array(rawArr)
+    const key = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', true, ['encrypt', 'decrypt'])
+    const entry = { key, rawKey, version, created: data.created }
+    roomKeyVersionCache.set(cacheKey, entry)
+    return entry
+  }
   if (roomKeyCache.has(roomCode)) {
     return roomKeyCache.get(roomCode)
   }
@@ -383,13 +420,18 @@ export function deserializeKEMPublicKey(data) {
 export function clearRoomKeyCache(roomCode) {
   if (roomCode) {
     roomKeyCache.delete(roomCode)
+    for (const k of [...roomKeyVersionCache.keys()]) {
+      if (k.startsWith(roomCode + ':')) roomKeyVersionCache.delete(k)
+    }
   } else {
     roomKeyCache.clear()
+    roomKeyVersionCache.clear()
   }
 }
 
 export async function clearAllE2EEData() {
   roomKeyCache.clear()
+  roomKeyVersionCache.clear()
   sessionKEMKeyPairs.clear()
   peerKEMPublicKeys.clear()
   return new Promise((resolve) => {
@@ -419,6 +461,7 @@ export async function migrateE2EEData(oldKey, newKey) {
   })
 
   const reencryptedRoomKeys = []
+  let roomKeyFailures = 0
   for (const r of roomKeyRecords) {
     if (r._enc && r._encIv) {
       try {
@@ -435,6 +478,7 @@ export async function migrateE2EEData(oldKey, newKey) {
         })
         await setStorageKey(oldKey)
       } catch (e) {
+        roomKeyFailures++
         console.warn('Failed to migrate room key for', r.roomCode, e)
         await setStorageKey(oldKey)
       }
@@ -443,8 +487,12 @@ export async function migrateE2EEData(oldKey, newKey) {
     }
   }
 
-  // Write re-encrypted room keys
-  if (reencryptedRoomKeys.length > 0) {
+  // Write re-encrypted room keys only if every record migrated:
+  // partial writes would strand the failures under the old key with
+  // no retry path. On failure the old ciphertexts stay put.
+  if (roomKeyFailures > 0) {
+    console.warn('Room key migration incomplete:', roomKeyFailures, 'record(s) failed; leaving old ciphertexts in place for retry')
+  } else if (reencryptedRoomKeys.length > 0) {
     await setStorageKey(newKey)
     await new Promise((resolve, reject) => {
       const tx = e2eeDB.transaction(E2EE_STORE, 'readwrite')
@@ -467,6 +515,7 @@ export async function migrateE2EEData(oldKey, newKey) {
   })
 
   const reencryptedKEM = []
+  let kemFailures = 0
   for (const r of kemRecords) {
     if (r._enc && r._encIv) {
       try {
@@ -484,6 +533,7 @@ export async function migrateE2EEData(oldKey, newKey) {
         })
         await setStorageKey(oldKey)
       } catch (e) {
+        kemFailures++
         console.warn('Failed to migrate KEM keypair for', r.roomCode, e)
         await setStorageKey(oldKey)
       }
@@ -492,8 +542,9 @@ export async function migrateE2EEData(oldKey, newKey) {
     }
   }
 
-  // Write re-encrypted KEM keypairs
-  if (reencryptedKEM.length > 0) {
+  if (kemFailures > 0) {
+    console.warn('KEM migration incomplete:', kemFailures, 'record(s) failed; leaving old ciphertexts in place for retry')
+  } else if (reencryptedKEM.length > 0) {
     await setStorageKey(newKey)
     await new Promise((resolve, reject) => {
       const tx = kemDB.transaction(KEM_KEYPAIRS_STORE, 'readwrite')
@@ -506,6 +557,7 @@ export async function migrateE2EEData(oldKey, newKey) {
 
   // Clear session caches so they reload from re-encrypted storage
   roomKeyCache.clear()
+  roomKeyVersionCache.clear()
   sessionKEMKeyPairs.clear()
 
   // Ensure newKey is active

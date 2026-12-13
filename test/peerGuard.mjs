@@ -28,17 +28,14 @@ describe('pow - solvePow', () => {
     assert.equal(valid, true)
   })
 
-  it('produces different nonces for different inputs', async () => {
-    const [a, b] = await Promise.all([
-      solvePow('input-a', FAST_BITS),
-      solvePow('input-b', FAST_BITS)
-    ])
-    // Nonces may coincidentally match for 4-bit, but very unlikely with 16-bit
-    // This is a sanity check that the solver doesn't hardcode a result
-    const sameInput = await solvePow('input-a', FAST_BITS)
-    assert.equal(typeof a.nonce, 'number')
-    assert.equal(typeof b.nonce, 'number')
-    assert.equal(typeof sameInput.nonce, 'number')
+  it('solutions verify against their own inputs', async () => {
+    const a = await solvePow('input-a', FAST_BITS)
+    const b = await solvePow('input-b', FAST_BITS)
+    assert.equal(await checkPow('input-a', a.nonce, FAST_BITS), true)
+    assert.equal(await checkPow('input-b', b.nonce, FAST_BITS), true)
+    // Solving is deterministic: first valid nonce wins, twice.
+    const again = await solvePow('input-a', FAST_BITS)
+    assert.equal(again.nonce, a.nonce)
   })
 })
 
@@ -55,11 +52,15 @@ describe('pow - checkPow', () => {
     assert.equal(valid, false)
   })
 
-  it('rejects zero nonce when not a match', async () => {
-    const valid = await checkPow('anything', 0, FAST_BITS)
-    // 0 is almost certainly wrong for any real input at 4 bits
-    // but we test it explicitly
-    assert.equal(valid, false)
+  it('rejects a nonce that does not meet the target', async () => {
+    // Deterministically find a failing nonce instead of assuming 0 fails
+    // (at 4 bits any fixed guess has a ~1/16 chance of passing).
+    let bad = -1
+    for (let n = 0; n < 64; n++) {
+      if (!(await checkPow('anything', n, FAST_BITS))) { bad = n; break }
+    }
+    assert.notEqual(bad, -1)
+    assert.equal(await checkPow('anything', bad, FAST_BITS), false)
   })
 
   it('verifies at real POW_BITS with a solved nonce', async () => {
@@ -132,9 +133,9 @@ describe('rate limiting - checkChatRateLimit', () => {
   })
 
   it('uses default config when none provided', () => {
-    assert.equal(checkChatRateLimit('pubkey-b'), true)
-    assert.equal(checkChatRateLimit('pubkey-b'), true)
-    // etc — just checking it doesn't crash
+    // Default limit is 10 per 10s (peerGuard.js fallback): the 11th is denied.
+    for (let i = 0; i < 10; i++) assert.equal(checkChatRateLimit('pubkey-b'), true)
+    assert.equal(checkChatRateLimit('pubkey-b'), false)
   })
 
   it('tracks different pubkeys independently', () => {
@@ -240,10 +241,15 @@ describe('cleanupPeer', () => {
 
   it('cleans up peer with pubkey', () => {
     checkPeerEventRate('peer-y')
-    const config = { message_rate_limit: { count: 3, window_ms: 60000 } }
-    checkChatRateLimit('pubkey-z', config)
-    checkProposalCooldown('pubkey-z', { proposal_cooldown: 5000 })
-    assert.doesNotThrow(() => cleanupPeer('peer-y', 'pubkey-z'))
+    const config = { message_rate_limit: { count: 1, window_ms: 60000 } }
+    assert.equal(checkChatRateLimit('pubkey-z', config), true)
+    assert.equal(checkChatRateLimit('pubkey-z', config), false) // at limit
+    assert.equal(checkProposalCooldown('pubkey-z', { proposal_cooldown: 5000 }), true)
+    assert.equal(checkProposalCooldown('pubkey-z', { proposal_cooldown: 5000 }), false)
+    cleanupPeer('peer-y', 'pubkey-z')
+    // Behavioral: both limits are forgotten after cleanup.
+    assert.equal(checkChatRateLimit('pubkey-z', config), true)
+    assert.equal(checkProposalCooldown('pubkey-z', { proposal_cooldown: 5000 }), true)
   })
 
   it('handles non-existent peer gracefully', () => {

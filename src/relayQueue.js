@@ -8,7 +8,9 @@ let isConnectedFn = null
 export function initRelayQueue(send, isConnected) {
   sendFn = send
   isConnectedFn = isConnected
-  queue = []
+  // Deliberately do NOT clear the queue: init runs on every (re)connect,
+  // and clearing here discarded messages queued while offline at exactly
+  // the moment flushRelayQueue() was about to send them.
 }
 
 export function enqueue(payload) {
@@ -23,9 +25,13 @@ export function flush() {
   const now = Date.now()
   const valid = queue.filter(e => now - e.ts < QUEUE_TTL_MS)
   queue = []
+  const failed = []
   for (const entry of valid) {
-    try { sendFn(entry.payload) } catch {}
+    try { sendFn(entry.payload) } catch { failed.push(entry) }
   }
+  // Transient send failures keep their messages for the next flush
+  // instead of being silently dropped.
+  if (failed.length) queue = [...failed, ...queue]
 }
 
 export function queueSize() {
