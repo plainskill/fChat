@@ -3503,8 +3503,15 @@ async function wireEvents() {
   })
 
   $('#btn-add-relay')?.addEventListener('click', async () => {
-    const url = $('#input-relay-url').value.trim()
-    if (!url || !url.startsWith('ws')) { toast('Invalid relay URL', 'error'); return }
+    let url = $('#input-relay-url').value.trim()
+    if (!url || !(url.startsWith('wss://') || url.startsWith('ws://'))) { toast('Invalid relay URL (must start with ws:// or wss://)', 'error'); return }
+    // The relay WebSocket endpoint lives at /ws/ — a bare host URL (as the
+    // old placeholder suggested) connects to the info page and fails.
+    try {
+      const u = new URL(url)
+      if (u.pathname === '/' || u.pathname === '') u.pathname = '/ws/'
+      url = u.href
+    } catch { toast('Invalid relay URL', 'error'); return }
     const usageKey = $('#input-relay-usage-key')?.value?.trim() || ''
     const rc = currentRoomCode || 'global'
     const relays = getRelays(rc)
@@ -3517,6 +3524,18 @@ async function wireEvents() {
       const keyInput = $('#input-relay-usage-key')
       if (keyInput) keyInput.value = ''
       toast('Relay added', 'success')
+      // Connect immediately when already in a room: previously the relay
+      // was only saved, and nothing connected until the next room entry —
+      // which read as "relay connection failing" with zero server hits.
+      if (currentRoomCode) {
+        try {
+          await connectRelay(url, currentRoomCode, handleRelayMessage, getIdentity, identitySign, usageKey || getRelayUsageKey(url))
+          toast('Relay connected', 'success')
+          requestRelaySync(currentRoomCode, 0)
+        } catch (e) {
+          toast('Relay connection failed: ' + (e?.message || e), 'error')
+        }
+      }
     }
   })
 
