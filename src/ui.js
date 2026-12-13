@@ -746,12 +746,19 @@ export function confirm(title, message) {
 
 export function initConfirmHandler() {
   $('#btn-confirm-ok').addEventListener('click', () => {
+    // Capture + clear BEFORE hideModal: hideModal resolves any still-
+    // pending confirm as cancelled (Escape/backdrop), which would
+    // otherwise win the race and make every OK click resolve false.
+    const cb = _confirmCb
+    _confirmCb = null
     hideModal('confirm')
-    if (_confirmCb) { _confirmCb(true); _confirmCb = null }
+    if (cb) cb(true)
   })
   $('#btn-confirm-cancel').addEventListener('click', () => {
+    const cb = _confirmCb
+    _confirmCb = null
     hideModal('confirm')
-    if (_confirmCb) { _confirmCb(false); _confirmCb = null }
+    if (cb) cb(false)
   })
 }
 

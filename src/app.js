@@ -1546,6 +1546,32 @@ function isAuthorizedSender(senderPubkey) {
   return allowList.includes(senderPubkey) || senderPubkey === currentRoomConfig?.creator
 }
 
+// Bootstrap case: a fresh joiner has no local governance yet (empty
+// allow-list, no creator), so strict authorization would reject every
+// legitimate approver — including the signed join_approved that carries
+// the config. In that case the bound peer is accepted as bootstrap
+// trust anchor provided it is creator/allow-listed in the delivered
+// config (checked by the join_approved handler). Once governance is
+// established locally, strict authorization always applies.
+function isAuthorizedSenderOrBootstrap(senderPubkey) {
+  return !!senderPubkey && (isAuthorizedSender(senderPubkey) || !governanceEstablished())
+}
+
+async function sendSignedControl(peerId, type, extra = {}) {
+  const me = getIdentity()
+  const msg = { type, roomCode: currentRoomCode, pubkey: me?.pubkey, username: me?.username, ...extra }
+  try {
+    msg.sig = await identitySign(JSON.stringify({ type, roomCode: currentRoomCode, pubkey: me?.pubkey }))
+  } catch {}
+  sendToPeer(peerId, msg)
+}
+
+async function verifyControlMessage(data, boundPubkey) {
+  if (!data.sig || data.pubkey !== boundPubkey) return false
+  const payload = JSON.stringify({ type: data.type, roomCode: currentRoomCode, pubkey: boundPubkey })
+  return verifySignature(boundPubkey, data.sig, payload)
+}
+
 async function handlePeerMessage(data, peerId) {
   if (!data || !data.type) return
   if (data.roomCode && data.roomCode !== currentRoomCode) return
@@ -1638,23 +1664,11 @@ async function handlePeerMessage(data, peerId) {
     const banList = currentRoomConfig.ban_list || []
     const mutedList = currentRoomConfig.muted_list || []
     if (isBanned(banList, data.pubkey)) {
-      sendToPeer(peerId, {
-        type: 'join_rejected',
-        reason: 'banned',
-        roomCode: currentRoomCode,
-        pubkey: getIdentity()?.pubkey,
-        username: getIdentity()?.username
-      })
+      await sendSignedControl(peerId, 'join_rejected', { reason: 'banned' })
       return
     }
     if (isMuted(mutedList, data.pubkey)) {
-      sendToPeer(peerId, {
-        type: 'join_rejected',
-        reason: 'muted',
-        roomCode: currentRoomCode,
-        pubkey: getIdentity()?.pubkey,
-        username: getIdentity()?.username
-      })
+      await sendSignedControl(peerId, 'join_rejected', { reason: 'muted' })
       return
     }
 
@@ -1675,13 +1689,7 @@ async function handlePeerMessage(data, peerId) {
     if (isAllowed) {
       await admitPeer(peerId, data.pubkey, data.username)
     } else if (currentRoomConfig?.join_requestable === false) {
-      sendToPeer(peerId, {
-        type: 'join_rejected',
-        reason: 'join_requests_disabled',
-        roomCode: currentRoomCode,
-        pubkey: getIdentity()?.pubkey,
-        username: getIdentity()?.username
-      })
+      await sendSignedControl(peerId, 'join_rejected', { reason: 'join_requests_disabled' })
       return
     } else {
       const existingJoinProposal = pendingProposals.find(
@@ -1693,12 +1701,7 @@ async function handlePeerMessage(data, peerId) {
       if (pendingJoinRequests.has(requestKey)) return
       pendingJoinRequests.add(requestKey)
 
-      sendToPeer(peerId, {
-        type: 'join_pending',
-        roomCode: currentRoomCode,
-        pubkey: getIdentity()?.pubkey,
-        username: getIdentity()?.username
-      })
+      await sendSignedControl(peerId, 'join_pending')
 
       const myPubkey = getIdentity()?.pubkey
       const allApproved = [...new Set([...allowList, currentRoomConfig.creator].filter(Boolean))].sort()
@@ -1723,7 +1726,8 @@ async function handlePeerMessage(data, peerId) {
     // Identity comes only from the verified challenge binding for this
     // transport peer — never from sender-supplied data.pubkey here.
     const senderPubkey = peerPubkeys.get(peerId)
-    if (!isAuthorizedSender(senderPubkey)) return
+    if (!isAuthorizedSenderOrBootstrap(senderPubkey)) return
+    if (!(await verifyControlMessage(data, senderPubkey))) return
     const wasPending = !isApproved
     isApproved = false
     const el = document.getElementById('approval-overlay')
@@ -1762,7 +1766,8 @@ async function handlePeerMessage(data, peerId) {
   if (data.type === 'join_rejected') {
     if (!currentRoomCode) return
     const senderPubkey = peerPubkeys.get(peerId)
-    if (!isAuthorizedSender(senderPubkey)) return
+    if (!isAuthorizedSenderOrBootstrap(senderPubkey)) return
+    if (!(await verifyControlMessage(data, senderPubkey))) return
     toast('Your join request was rejected' + (data.reason === 'banned' ? ' — you are banned from this room' : ''), 'error')
     if (joinExpiryTimer) { clearTimeout(joinExpiryTimer); joinExpiryTimer = null }
     const code = currentRoomCode
@@ -1792,7 +1797,6 @@ async function handlePeerMessage(data, peerId) {
     // by claiming a member pubkey is impossible without that private key.
     const boundPubkey = peerPubkeys.get(peerId)
     if (!boundPubkey || !data.pubkey || data.pubkey !== boundPubkey) return
-    if (!isAuthorizedSender(boundPubkey)) return
     {
       const bundleHash = await sha256(JSON.stringify(data.roomKeyBundle || null))
       const joinApprovedData = JSON.stringify({ type: 'join_approved', roomCode: currentRoomCode, bundleHash, roomKeyVersion: data.roomKeyVersion || 0, pubkey: data.pubkey })
@@ -1800,6 +1804,15 @@ async function handlePeerMessage(data, peerId) {
         console.warn('join_approved rejected: missing/invalid approver signature')
         return
       }
+    }
+    if (governanceEstablished()) {
+      if (!isAuthorizedSender(boundPubkey)) return
+    } else {
+      // Fresh-joiner bootstrap: local governance is empty, so verify the
+      // approver against the config delivered (and signature-bound) in
+      // this very message — creator or allow-listed there.
+      const cfg = data.config
+      if (!cfg || (boundPubkey !== cfg.creator && !(cfg.allow_list || []).includes(boundPubkey))) return
     }
     const wasAlreadyApproved = isApproved
     isApproved = true
@@ -2201,7 +2214,7 @@ async function handlePeerMessage(data, peerId) {
           if (proposal.action === 'join' && proposal.payload?.pubkey) {
             for (const [pid, pk] of peerPubkeys) {
               if (pk === proposal.payload.pubkey) {
-                sendToPeer(pid, { type: 'join_rejected', reason: 'vote_failed', roomCode: currentRoomCode, pubkey: getIdentity()?.pubkey, username: getIdentity()?.username })
+                await sendSignedControl(pid, 'join_rejected', { reason: 'vote_failed' })
                 break
               }
             }
@@ -4329,7 +4342,7 @@ async function handleVote(proposalId, approve) {
     if (proposal.action === 'join' && proposal.payload?.pubkey) {
       for (const [pid, pk] of peerPubkeys) {
         if (pk === proposal.payload.pubkey) {
-          sendToPeer(pid, { type: 'join_rejected', reason: 'vote_failed', roomCode: currentRoomCode, pubkey: getIdentity()?.pubkey, username: getIdentity()?.username })
+          await sendSignedControl(pid, 'join_rejected', { reason: 'vote_failed' })
           break
         }
       }

@@ -20,6 +20,21 @@ let reconnectTimer = null
 let isReconnecting = false
 let lastPeerActivity = Date.now()
 let everHadPeers = false
+let nostrModuleRef = null
+
+// True when no signaling sockets exist to retry against yet (module not
+// loaded) — treated as healthy so solo rooms don't churn. When the nostr
+// module is present, healthy means at least one relay socket is open or
+// connecting.
+function signalingHealthy() {
+  try {
+    const socks = nostrModuleRef?.getRelaySockets?.()
+    if (!socks) return true
+    const vals = Object.values(socks)
+    if (!vals.length) return false
+    return vals.some(s => s?.readyState === WebSocket.OPEN || s?.readyState === WebSocket.CONNECTING)
+  } catch { return true }
+}
 let lastJoinedTopics = null
 let reconnectAttempts = 0
 let roomCode = null
@@ -90,9 +105,10 @@ function startHeartbeat() {
       reconnectAttempts = 0
       everHadPeers = true
     }
-    // Solo rooms are legitimate (everything local); only churn-reconnect
-    // when we previously had peers and lost them all.
-    if (everHadPeers && connectedPeers.size === 0 && (now - lastPeerActivity) > 4000) {
+    // Solo rooms are legitimate (everything local); churn-reconnect only
+    // when we previously had peers and lost them, or when signaling itself
+    // is dead (initial join failed transiently) so we don't stick forever.
+    if (connectedPeers.size === 0 && (now - lastPeerActivity) > 4000 && (everHadPeers || !signalingHealthy())) {
       if (!isReconnecting && lastJoinedTopics) {
         if (reconnectAttempts >= MAX_RAPID_RECONNECTS) {
           if (!reconnectTimer) {
@@ -215,6 +231,7 @@ export async function joinRoom(code, topic, onPeerMessage, onPeerJoin, onPeerLea
       if (customNostrRelays.length > 0) {
         config.relayConfig = { urls: customNostrRelays, redundancy: Math.min(customNostrRelays.length, 6) }
       }
+      nostrModuleRef = trysteroNostr
       nostrRoom = trysteroNostr.joinRoom(config, topic)
       const adapted = adaptTrysteroRoom(nostrRoom)
       nostrSend = adapted.send
