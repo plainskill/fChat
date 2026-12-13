@@ -79,6 +79,9 @@ func parseECDSASignature(sig []byte) (r, s *big.Int, err error) {
 		return nil, nil, fmt.Errorf("expected INTEGER tag for r at offset %d", offset)
 	}
 	offset++
+	if offset >= len(sig) {
+		return nil, nil, fmt.Errorf("missing INTEGER length for r")
+	}
 	rLen := int(sig[offset])
 	offset++
 	if offset+rLen > len(sig) {
@@ -94,6 +97,9 @@ func parseECDSASignature(sig []byte) (r, s *big.Int, err error) {
 		return nil, nil, fmt.Errorf("expected INTEGER tag for s at offset %d", offset)
 	}
 	offset++
+	if offset >= len(sig) {
+		return nil, nil, fmt.Errorf("missing INTEGER length for s")
+	}
 	sLen := int(sig[offset])
 	offset++
 	if offset+sLen > len(sig) {
